@@ -626,11 +626,11 @@ export function createCloudTexture() {
     gr.addColorStop(1, 'rgba(240,236,255,0)');
     g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
   }
-  // lavender underside
+  // grey-violet underside (photographic overcast dusk, not pastel lavender)
   for (let i = 0; i < 10; i++) {
     const x = 60 + rng() * (W - 120), y = 82 + rng() * 16, r = 14 + rng() * 18;
     const gr = g.createRadialGradient(x, y, 0, x, y, r);
-    gr.addColorStop(0, 'rgba(176,164,236,0.34)'); gr.addColorStop(1, 'rgba(176,164,236,0)');
+    gr.addColorStop(0, 'rgba(112,116,136,0.40)'); gr.addColorStop(1, 'rgba(112,116,136,0)');
     g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
   }
   // soft elliptical mask so the sprite never shows a rectangular edge
@@ -672,27 +672,27 @@ export function createClockTexture() {
   const S = 512, c = canvas(S, S), g = c.getContext('2d');
   const cx = S / 2, cy = S / 2;
   g.clearRect(0, 0, S, S);
-  g.fillStyle = '#b7a3dd'; g.beginPath(); g.arc(cx, cy, 250, 0, TAU); g.fill();
+  g.fillStyle = '#9a9184'; g.beginPath(); g.arc(cx, cy, 250, 0, TAU); g.fill();
   const fg = g.createRadialGradient(cx - 40, cy - 50, 20, cx, cy, 232);
-  fg.addColorStop(0, '#fffaf0'); fg.addColorStop(0.7, '#f3ebe0'); fg.addColorStop(1, '#e4d9f0');
+  fg.addColorStop(0, '#efe6d6'); fg.addColorStop(0.7, '#ddd3c2'); fg.addColorStop(1, '#c2b8a8');
   g.fillStyle = fg; g.beginPath(); g.arc(cx, cy, 230, 0, TAU); g.fill();
-  g.strokeStyle = '#d4c2ec'; g.lineWidth = 5; g.beginPath(); g.arc(cx, cy, 186, 0, TAU); g.stroke();
+  g.strokeStyle = '#b3a998'; g.lineWidth = 5; g.beginPath(); g.arc(cx, cy, 186, 0, TAU); g.stroke();
   for (let i = 0; i < 60; i++) {
     const a = i * TAU / 60 - Math.PI / 2, major = i % 5 === 0;
     const r0 = major ? 186 : 190, r1 = major ? 222 : 206;
-    g.strokeStyle = '#6d6199'; g.lineWidth = major ? 9 : 3; g.lineCap = 'round';
+    g.strokeStyle = '#4a463e'; g.lineWidth = major ? 9 : 3; g.lineCap = 'round';
     g.beginPath(); g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); g.stroke();
   }
-  g.fillStyle = '#6d6199'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = '#4a463e'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.font = 'bold 64px Georgia, "Times New Roman", serif';
   const nums = [['12', 0], ['3', 90], ['6', 180], ['9', 270]];
   for (const [txt, deg] of nums) {
     const a = deg * Math.PI / 180 - Math.PI / 2;
     g.fillText(txt, cx + Math.cos(a) * 150, cy + Math.sin(a) * 150);
   }
-  g.font = '600 20px "Courier New", monospace'; g.fillStyle = '#a08fc9';
+  g.font = '600 20px "Courier New", monospace'; g.fillStyle = '#8a8172';
   g.fillText('D R E A M T I M E', cx, cy + 86);
-  g.fillStyle = '#6d6199'; g.beginPath(); g.arc(cx, cy, 14, 0, TAU); g.fill();
+  g.fillStyle = '#4a463e'; g.beginPath(); g.arc(cx, cy, 14, 0, TAU); g.fill();
   return toTex(c, { repeat: false, aniso: 8 });
 }
 
@@ -1065,73 +1065,102 @@ export function createSilhouetteTexture() {
 }
 
 export function createWindowTexture() {
+  /* v5 — real frosted swimming-pool glass: pale neutral grey-white daylight, dirty condensation film,
+     painted stone mullions (no neon cyan) */
   const W = 256, H = 384, c = canvas(W, H), g = c.getContext('2d');
+  const rng = mulberry32(1717);
   const bg = g.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#dff8ff'); bg.addColorStop(0.45, '#b8ecf4'); bg.addColorStop(0.8, '#8fdfe8'); bg.addColorStop(1, '#7ad4dc');
+  bg.addColorStop(0, '#e9ede8'); bg.addColorStop(0.35, '#d7ddd8'); bg.addColorStop(0.7, '#c3cbc6'); bg.addColorStop(1, '#aab4ae');
   g.fillStyle = bg; g.fillRect(0, 0, W, H);
-  // soft sun bloom
-  const sun = g.createRadialGradient(190, 80, 0, 190, 80, 150);
-  sun.addColorStop(0, 'rgba(255,253,238,1)'); sun.addColorStop(0.4, 'rgba(255,250,226,0.55)'); sun.addColorStop(1, 'rgba(255,248,220,0)');
-  g.fillStyle = sun; g.fillRect(0, 0, W, H);
-  // faint distant cloud streaks
-  for (let i = 0; i < 8; i++) {
-    const y = 40 + i * 34, gr = g.createLinearGradient(0, y, 0, y + 22);
-    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.30)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.fillRect(0, y, W, 22);
+  // blurred outdoor light shapes seen through the frosted glass
+  for (let i = 0; i < 9; i++) {
+    const x = 30 + rng() * (W - 60), y = 40 + rng() * (H - 90), r = 30 + rng() * 70;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, rng() > 0.4 ? 'rgba(244,244,238,0.30)' : 'rgba(120,134,128,0.18)'); gr.addColorStop(1, 'rgba(220,224,220,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
   }
-  // mullions
-  g.fillStyle = '#f2fbfa';
-  g.fillRect(0, 0, W, 12); g.fillRect(0, H - 12, W, 12); g.fillRect(0, 0, 12, H); g.fillRect(W - 12, 0, 12, H);
-  g.fillRect(82, 0, 8, H); g.fillRect(166, 0, 8, H);
-  g.fillRect(0, 92, W, 8); g.fillRect(0, 188, W, 8); g.fillRect(0, 284, W, 8);
-  g.fillStyle = 'rgba(56,110,112,0.24)';
-  g.fillRect(12, 12, 3, H - 24); g.fillRect(85, 0, 2, H); g.fillRect(169, 0, 2, H);
-  g.fillRect(0, 95, W, 2); g.fillRect(0, 191, W, 2); g.fillRect(0, 287, W, 2);
+  // condensation streaks and grime at the bottom edge
+  for (let i = 0; i < 26; i++) {
+    const x = rng() * W, top = rng() * H * 0.5, len = 60 + rng() * 200;
+    const dg = g.createLinearGradient(0, top, 0, top + len);
+    dg.addColorStop(0, 'rgba(110,120,116,0)'); dg.addColorStop(0.4, `rgba(110,120,116,${0.05 + rng() * 0.07})`); dg.addColorStop(1, 'rgba(110,120,116,0)');
+    g.fillStyle = dg; g.fillRect(x, top, 2 + rng() * 5, len);
+  }
+  const low = g.createLinearGradient(0, H * 0.78, 0, H);
+  low.addColorStop(0, 'rgba(84,96,90,0)'); low.addColorStop(1, 'rgba(84,96,90,0.42)');
+  g.fillStyle = low; g.fillRect(0, H * 0.78, W, H * 0.22);
+  // painted steel / stone muntins with shadow edges
+  const bar = (x, y, w, h) => {
+    g.fillStyle = '#b7bcb4'; g.fillRect(x, y, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x, y, w, Math.min(2, h)); g.fillRect(x, y, Math.min(2, w), h);
+    g.fillStyle = 'rgba(40,48,46,0.45)'; g.fillRect(x, y + h - Math.min(2, h), w, Math.min(2, h)); g.fillRect(x + w - Math.min(2, w), y, Math.min(2, w), h);
+  };
+  bar(0, 0, W, 12); bar(0, H - 14, W, 14); bar(0, 0, 13, H); bar(W - 13, 0, 13, H);
+  bar(80, 0, 8, H); bar(168, 0, 8, H);
+  bar(0, 90, W, 8); bar(0, 188, W, 8); bar(0, 286, W, 8);
   return toTex(c, { repeat: false, aniso: 4 });
 }
 
 export function createSkyHoleTexture() {
+  /* v5 — overcast neutral daylight seen at the top of the skylight wells (no cyan neon) */
   const S = 128, c = canvas(S, S), g = c.getContext('2d');
   const bg = g.createLinearGradient(0, 0, 0, S);
-  bg.addColorStop(0, '#fffef6'); bg.addColorStop(0.4, '#eefbff'); bg.addColorStop(1, '#b9eaf4');
+  bg.addColorStop(0, '#f3f3ee'); bg.addColorStop(0.45, '#e4e7e2'); bg.addColorStop(1, '#c9cfca');
   g.fillStyle = bg; g.fillRect(0, 0, S, S);
   const sun = g.createRadialGradient(44, 36, 0, 44, 36, 76);
-  sun.addColorStop(0, 'rgba(255,255,248,1)'); sun.addColorStop(1, 'rgba(255,255,245,0)');
+  sun.addColorStop(0, 'rgba(255,253,244,1)'); sun.addColorStop(1, 'rgba(255,252,240,0)');
   g.fillStyle = sun; g.fillRect(0, 0, S, S);
   return toTex(c, { repeat: false, aniso: 4 });
 }
 
-/* deeper dusk sky: indigo zenith -> violet -> lavender -> pink -> peach horizon (mint haze below) */
+/* v5 — photographic overcast dusk: pale blue-grey zenith -> soft lavender-grey -> warm pale peach horizon,
+   with real soft stratus cloud bands (replaces the painted purple/violet gradient) */
 export function createSkyGradientTexture() {
-  const W = 32, H = 1024, c = canvas(W, H), g = c.getContext('2d');
+  const W = 256, H = 1024, c = canvas(W, H), g = c.getContext('2d');
   const bg = g.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0.00, '#0f1750');
-  bg.addColorStop(0.08, '#1c2a78');
-  bg.addColorStop(0.18, '#333d9c');
-  bg.addColorStop(0.28, '#4f4fb5');
-  bg.addColorStop(0.37, '#7464c6');
-  bg.addColorStop(0.44, '#a37fd0');
-  bg.addColorStop(0.485, '#dd97c8');
-  bg.addColorStop(0.50, '#f8b3ac');
-  bg.addColorStop(0.54, '#ffccb0');
-  bg.addColorStop(0.62, '#ffe0c2');
-  bg.addColorStop(0.74, '#cdeedc');
-  bg.addColorStop(1.00, '#a0dcd2');
+  bg.addColorStop(0.00, '#5e769f');
+  bg.addColorStop(0.10, '#6c84aa');
+  bg.addColorStop(0.22, '#7f94b6');
+  bg.addColorStop(0.32, '#95a2be');
+  bg.addColorStop(0.40, '#9897ac');
+  bg.addColorStop(0.465, '#a8979e');
+  bg.addColorStop(0.50, '#b5999a');
+  bg.addColorStop(0.53, '#bfa093');
+  bg.addColorStop(0.57, '#b7a293');
+  bg.addColorStop(0.63, '#a89b8f');
+  bg.addColorStop(0.75, '#96897e');
+  bg.addColorStop(1.00, '#7f776d');
   g.fillStyle = bg; g.fillRect(0, 0, W, H);
-  // wispy horizontal bands for depth
   const rng = mulberry32(31337);
-  for (let i = 0; i < 40; i++) {
-    const y = rng() * H, hgt = 4 + rng() * 26;
-    const gr = g.createLinearGradient(0, y, 0, y + hgt);
-    const a = 0.05 + rng() * 0.06;
-    gr.addColorStop(0, 'rgba(255,255,255,0)');
-    gr.addColorStop(0.5, rng() > 0.5 ? `rgba(255,236,246,${a})` : `rgba(160,150,255,${a})`);
-    gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.fillRect(0, y, W, hgt);
+  const blob = (x, y, rx, ry, col, a) => {
+    for (const dx of [-W, 0, W]) {
+      g.save(); g.translate(x + dx, y); g.scale(1, ry / rx);
+      const gr = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+      gr.addColorStop(0, `rgba(${col},${a})`); gr.addColorStop(1, `rgba(${col},0)`);
+      g.fillStyle = gr; g.beginPath(); g.arc(0, 0, rx, 0, TAU); g.fill(); g.restore();
+    }
+  };
+  /* broad soft cloud deck: cool grey-violet undersides + warm light tops */
+  for (let i = 0; i < 16; i++) {
+    const y = H * (0.13 + rng() * 0.30);
+    blob(rng() * W, y, 46 + rng() * 80, 12 + rng() * 22, '96,102,126', 0.16 + rng() * 0.12);
   }
-  // dither to hide 8-bit banding across the huge dome
-  for (let i = 0; i < 9000; i++) {
-    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.016)' : 'rgba(0,0,20,0.016)';
+  for (let i = 0; i < 14; i++) {
+    const y = H * (0.16 + rng() * 0.29);
+    blob(rng() * W, y, 40 + rng() * 70, 10 + rng() * 16, '232,222,220', 0.14 + rng() * 0.12);
+  }
+  /* high haze near horizon: warm pale band */
+  for (let i = 0; i < 10; i++) {
+    const y = H * (0.435 + rng() * 0.075);
+    blob(rng() * W, y, 70 + rng() * 90, 7 + rng() * 10, '246,224,206', 0.18 + rng() * 0.12);
+  }
+  for (let i = 0; i < 8; i++) {
+    const y = H * (0.42 + rng() * 0.06);
+    blob(rng() * W, y, 55 + rng() * 70, 5 + rng() * 8, '124,116,128', 0.10 + rng() * 0.08);
+  }
+  /* dither to hide 8-bit banding across the huge dome */
+  for (let i = 0; i < 16000; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.014)' : 'rgba(0,0,20,0.014)';
     g.fillRect(rng() * W, rng() * H, 2, 1);
   }
   return toTex(c, { repeat: false, aniso: 2 });

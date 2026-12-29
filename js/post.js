@@ -87,6 +87,8 @@ uniform vec3 uGain;
 uniform vec3 uShadowTint;
 uniform vec3 uHighTint;
 uniform float uAA;
+uniform float uToe;
+uniform float uHiDesat;
 varying vec2 vUv;
 
 float hash12(vec2 p) {
@@ -178,10 +180,14 @@ void main() {
   vec3 srgb = mix(col * 12.92, 1.055 * pow(max(col, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
 
   /* ---- color grade: S-curve, contrast, saturation, lift/gain, split tone ---- */
+  /* film toe: crush the lowest shadows toward a true black point before grading (photo look) */
+  if (uToe > 0.0) srgb = clamp((srgb - uToe) / (1.0 - uToe), 0.0, 1.0);
   srgb = mix(srgb, smoothstep(vec3(0.0), vec3(1.0), clamp(srgb, 0.0, 1.0)), uSCurve);
   srgb = (srgb - 0.5) * uContrast + 0.5;
   float luma = dot(srgb, vec3(0.299, 0.587, 0.114));
-  srgb = mix(vec3(luma), srgb, uSat);
+  /* highlight desaturation: like real film, bright areas lose chroma */
+  float hiD = smoothstep(0.52, 1.0, luma) * uHiDesat;
+  srgb = mix(vec3(luma), srgb, uSat * (1.0 - hiD));
   srgb = srgb * uGain + uLift * (1.0 - srgb);
   float lo = 1.0 - smoothstep(0.0, 0.48, luma);
   float hi = smoothstep(0.55, 1.0, luma);
@@ -223,6 +229,7 @@ export const DEFAULT_GRADE = {
   barrel: 0.022, ca: 0.5, grain: 0.045, vignette: 0.42, scan: 0.045,
   bloom: 0.7, threshold: 0.9, knee: 0.45,
   halation: 0.35, breath: 1.0, sCurve: 0.16,
+  toe: 0.0, hiDesat: 0.0,
 };
 
 export class PostFX {
@@ -285,6 +292,7 @@ export class PostFX {
         uLift: { value: new THREE.Vector3(0, 0, 0) }, uGain: { value: new THREE.Vector3(1, 1, 1) },
         uShadowTint: { value: new THREE.Vector3(0, 0, 0) }, uHighTint: { value: new THREE.Vector3(0, 0, 0) },
         uAA: { value: msaa > 0 ? 0 : 1 },
+        uToe: { value: 0.0 }, uHiDesat: { value: 0.0 },
       },
       vertexShader: FS_VERT, fragmentShader: COMPOSITE_FRAG,
       depthTest: false, depthWrite: false, toneMapped: false,
@@ -370,6 +378,8 @@ export class PostFX {
     u.uLift.value.set(l[0], l[1], l[2]);
     u.uShadowTint.value.set(st[0], st[1], st[2]);
     u.uHighTint.value.set(ht[0], ht[1], ht[2]);
+    u.uToe.value = grade.toe ?? 0.0;
+    u.uHiDesat.value = grade.hiDesat ?? 0.0;
     this._pass(this.matComposite, null);
     // keep the renderer's last size-independent state predictable
     r.setRenderTarget(null);

@@ -151,7 +151,7 @@ export class DreamEngine {
     /* ---- pooled ceiling point lights (zone 0) ---- */
     this.poolLights = [];
     for (let i = 0; i < 6; i++) {
-      const L = new THREE.PointLight(0xffeeb5, 0, 11, 2);
+      const L = new THREE.PointLight(0xfff3e2, 0, 9.5, 2);
       L.visible = false;
       this.scene.add(L);
       this.poolLights.push(L);
