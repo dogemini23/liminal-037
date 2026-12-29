@@ -756,7 +756,7 @@ function buildLobby(tex, opts = {}) {
     grade: {
       contrast: 1.02, sat: 0.95, gain: [1.04, 0.995, 0.80], lift: [0.045, 0.040, 0.022],
       shadowTint: [0.002, 0.004, 0.010], highTint: [0.008, 0.006, 0.003],
-      barrel: 0.020, ca: 0.22, grain: 0.030, vignette: 0.08, scan: 0.005,
+      barrel: 0.020, ca: 0.22, grain: 0.030, vignette: 0.14, scan: 0.005,
       bloom: 0.040, threshold: 1.65, knee: 0.25,
       halation: 0.006, breath: 0.35, sCurve: 0.10,
       toe: 0.0, hiDesat: 0.16, soft: 0.035, roll: 0.75,
