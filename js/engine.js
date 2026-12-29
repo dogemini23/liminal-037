@@ -82,20 +82,34 @@ export class DreamEngine {
 
     const coarse = window.matchMedia('(pointer: coarse)').matches;
     this.lowPower = coarse || window.innerWidth < 760;
+    const forceFull = new URLSearchParams(location.search).get('q') === 'high';
 
     /* ---- renderer (scene renders to an HDR target; post.js composites to screen) ---- */
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: forceFull });
     this.dpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.5 : 1.75);
     renderer.setPixelRatio(this.dpr);
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NoToneMapping;
-    renderer.shadowMap.enabled = false;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer = renderer;
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.post = new PostFX(renderer, { lowPower: this.lowPower });
     this.post.setSize(window.innerWidth, window.innerHeight, this.dpr);
     this.fxBoost = 0;
+    /* software WebGL (SwiftShader / llvmpipe): keep the game playable by skipping the heaviest
+     * per-pixel passes (IBL cube sampling, shadow mapping, additive light-fill particles).
+     * ?q=high forces the full quality path even on software (used for preview capture). */
+    this.soft = this.post.software && !forceFull;
+    if (this.soft) {
+      /* software rasteriser is fill-rate bound: render the 3D scene at a lower internal resolution
+       * (the HDR post pipeline still composites to the full canvas) so the game stays playable */
+      this.dpr = Math.min(this.dpr, 0.6);
+      renderer.setPixelRatio(this.dpr);
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+      this.post.setSize(window.innerWidth, window.innerHeight, this.dpr);
+    }
 
     /* ---- scene / camera ---- */
     this.scene = new THREE.Scene();
@@ -109,12 +123,26 @@ export class DreamEngine {
     this.flash.target.position.set(0, -0.12, -3.2);
     this.camera.add(this.flash);
     this.camera.add(this.flash.target);
+    /* soft warm light-scatter halo right in front of the lens — reads as dust catching the beam */
+    this.flashHaze = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: null, color: 0xffe6b8, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+      depthWrite: false, depthTest: true, toneMapped: false, fog: false,
+    }));
+    this.flashHaze.scale.set(0.95, 0.95, 1);
+    this.flashHaze.position.set(0.02, -0.06, -0.75);
+    this.flashHaze.renderOrder = 6;
+    this.camera.add(this.flashHaze);
 
-    /* ---- zones ---- */
-    const built = buildAllZones();
+    /* ---- zones (also builds per-zone procedural HDR IBL via PMREM) ---- */
+    const built = buildAllZones(renderer, { soft: this.soft });
     this.zones = built.zones;
     this.tex = built.tex;
+    this.flashHaze.material.map = this.tex.glow;
+    this.flashHaze.material.needsUpdate = true;
+    /* keep shadow maps light on software / mobile renderers */
+    const shSize = (this.lowPower || this.soft) ? 512 : 1024;
     for (const z of this.zones) {
+      if (z.sun && z.sun.shadow) z.sun.shadow.mapSize.set(shSize, shSize);
       z.group.visible = false;
       this.scene.add(z.group);
     }
@@ -190,6 +218,7 @@ export class DreamEngine {
     s.mode = 'title';
     s.observer.active = false; this.observerMesh.visible = false;
     this.flash.intensity = 0;
+    if (this.flashHaze) this.flashHaze.material.opacity = 0;
     this.setActiveZone(1, true);
     this.camera.fov = TITLE_FOV; this.camera.updateProjectionMatrix();
     this._titleAngle = 0;
@@ -223,6 +252,8 @@ export class DreamEngine {
     const z = this.zones[idx];
     this.scene.fog = new THREE.FogExp2(z.fog.color, z.fog.density);
     this.scene.background = new THREE.Color(z.fog.color);
+    /* swap the zone's procedural HDR environment map (IBL reflections on wet tile / marble / water) */
+    this.scene.environment = (this.soft ? null : z.envMap) || null;
     this.activeZone = z;
     this.poolLights.forEach((l) => { l.visible = false; });
     if (!silent) this.cbs.onZoneChange?.(idx);
@@ -626,6 +657,11 @@ export class DreamEngine {
     /* ---- flashlight ---- */
     const targetI = s.flashlight ? 60 : 0;
     this.flash.intensity += (targetI - this.flash.intensity) * Math.min(1, dt * 9);
+    if (this.flashHaze) {
+      const fl = clamp(this.flash.intensity / 60, 0, 1);
+      const flick = 1 + Math.sin(t * 13.7) * 0.04 + Math.sin(t * 37.1) * 0.025;
+      this.flashHaze.material.opacity = fl * (0.085 + s.tension * 0.05) * flick;
+    }
 
     /* ---- camera ---- */
     this.updateCamera(dt);

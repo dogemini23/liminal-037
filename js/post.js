@@ -79,6 +79,9 @@ uniform float uScan;
 uniform float uBloom;
 uniform float uContrast;
 uniform float uSat;
+uniform float uHalation;
+uniform float uBreath;
+uniform float uSCurve;
 uniform vec3 uLift;
 uniform vec3 uGain;
 uniform vec3 uShadowTint;
@@ -164,12 +167,18 @@ void main() {
   vec3 bloom = texture2D(tBloomA, uvd).rgb * 0.56 + texture2D(tBloomB, uvd).rgb * 0.44;
   col += bloom * uBloom;
 
-  /* ---- exposure + filmic tone map ---- */
-  col *= uExposure;
+  /* ---- halation: warm red-orange bleed around blown highlights + white lens glow (Gemini ④) ---- */
+  vec3 halo = texture2D(tBloomA, uvd).rgb * 0.62 + texture2D(tBloomB, uvd).rgb * 0.38;
+  col += halo * (vec3(1.15, 0.48, 0.28) * uHalation + vec3(0.40, 0.36, 0.32) * uHalation * 0.55);
+
+  /* ---- exposure + subtle auto-exposure breathing (camcorder AGC) + filmic tone map ---- */
+  float breath = 1.0 + (sin(uTime * 0.45) * 0.035 + sin(uTime * 1.30) * 0.012) * uBreath;
+  col *= uExposure * breath;
   col = aces(col);
   vec3 srgb = mix(col * 12.92, 1.055 * pow(max(col, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
 
-  /* ---- color grade: contrast curve, saturation, lift/gain, split tone ---- */
+  /* ---- color grade: S-curve, contrast, saturation, lift/gain, split tone ---- */
+  srgb = mix(srgb, smoothstep(vec3(0.0), vec3(1.0), clamp(srgb, 0.0, 1.0)), uSCurve);
   srgb = (srgb - 0.5) * uContrast + 0.5;
   float luma = dot(srgb, vec3(0.299, 0.587, 0.114));
   srgb = mix(vec3(luma), srgb, uSat);
@@ -193,11 +202,12 @@ void main() {
   float bandN = hash12(vec2(floor(uv.y * uRes.y * 0.5), floor(uTime * 30.0))) - 0.5;
   srgb += bandN * band * (0.03 + 0.22 * gl + 0.10 * uTension);
 
-  /* ---- film / tape grain (pixel-sized, no blocks) ---- */
+  /* ---- film / tape grain: luminance-weighted — stronger in shadows, finer in highlights (Gemini ④) ---- */
   float g1 = hash12(uv * uRes + fract(uTime * 7.31) * vec2(113.7, 57.3));
   float g2 = hash12(uv * uRes + fract(uTime * 5.13) * vec2(41.3, 77.1) + 17.0);
   float grainAmt = uGrain * (1.0 + uTension * 1.5 + gl * 2.0);
-  srgb += (g1 * 0.62 + g2 * 0.38 - 0.5) * grainAmt * (0.55 + 0.6 * (1.0 - luma));
+  float grainW = mix(1.15, 0.32, smoothstep(0.05, 0.85, luma));
+  srgb += (g1 * 0.62 + g2 * 0.38 - 0.5) * grainAmt * grainW;
 
   /* ---- subtle chroma noise in deep shadows ---- */
   srgb += (hash12(uv * uRes * 1.3 + fract(uTime * 3.1) * 91.7) - 0.5) * 0.010 * (1.0 - luma);
@@ -212,6 +222,7 @@ export const DEFAULT_GRADE = {
   shadowTint: [0, 0, 0], highTint: [0, 0, 0],
   barrel: 0.022, ca: 0.5, grain: 0.045, vignette: 0.42, scan: 0.045,
   bloom: 0.7, threshold: 0.9, knee: 0.45,
+  halation: 0.35, breath: 1.0, sCurve: 0.16,
 };
 
 export class PostFX {
@@ -270,6 +281,7 @@ export class PostFX {
         uBarrel: { value: 0.022 }, uCA: { value: 0.5 }, uGrain: { value: 0.045 },
         uVignette: { value: 0.42 }, uScan: { value: 0.045 }, uBloom: { value: 0.7 },
         uContrast: { value: 1.08 }, uSat: { value: 1.0 },
+        uHalation: { value: 0.35 }, uBreath: { value: 1.0 }, uSCurve: { value: 0.16 },
         uLift: { value: new THREE.Vector3(0, 0, 0) }, uGain: { value: new THREE.Vector3(1, 1, 1) },
         uShadowTint: { value: new THREE.Vector3(0, 0, 0) }, uHighTint: { value: new THREE.Vector3(0, 0, 0) },
         uAA: { value: msaa > 0 ? 0 : 1 },
@@ -349,6 +361,9 @@ export class PostFX {
     u.uBloom.value = grade.bloom ?? 0.7;
     u.uContrast.value = grade.contrast ?? 1.08;
     u.uSat.value = grade.sat ?? 1.0;
+    u.uHalation.value = grade.halation ?? 0.35;
+    u.uBreath.value = grade.breath ?? 1.0;
+    u.uSCurve.value = grade.sCurve ?? 0.16;
     const g = grade.gain || [1, 1, 1], l = grade.lift || [0, 0, 0];
     const st = grade.shadowTint || [0, 0, 0], ht = grade.highTint || [0, 0, 0];
     u.uGain.value.set(g[0], g[1], g[2]);

@@ -28,6 +28,45 @@ function toTex(c, { repeat = true, aniso = 8, srgb = true } = {}) {
   return t;
 }
 
+/* Height (grayscale canvas) → tangent-space Normal Map via 3x3 Sobel with seamless wrap.
+ * Adopted from Gemini Pro's recommendation: bumpMap only fakes normal distortion, while a
+ * Sobel-derived normalMap gives sharp grazing-angle highlights. Strength ~1.2 (wallpaper)
+ * to ~4.5 (ceramic tile grout). Normal maps are linear data (NoColorSpace). */
+export function createNormalMapFromHeight(heightCanvas, strength = 2.5) {
+  const w = heightCanvas.width, h = heightCanvas.height;
+  const src = heightCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+  const out = canvas(w, h), octx = out.getContext('2d');
+  const img = octx.createImageData(w, h), dst = img.data;
+  const getH = (x, y) => {
+    const wx = ((x % w) + w) % w, wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255.0;
+  };
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = getH(x - 1, y - 1), tc = getH(x, y - 1), tr = getH(x + 1, y - 1);
+      const ml = getH(x - 1, y), mr = getH(x + 1, y);
+      const bl = getH(x - 1, y + 1), bc = getH(x, y + 1), br = getH(x + 1, y + 1);
+      const dX = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+      const dY = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+      let nx = -dX * strength, ny = -dY * strength, nz = 1.0;
+      const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      nx /= len; ny /= len; nz /= len;
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(out);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.NoColorSpace; // normal data must stay linear
+  t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
+
 /* draw a radial blob at all 9 wrap offsets so the texture tiles seamlessly */
 function wrapBlob(g, W, H, x, y, r, c0, c1) {
   for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
@@ -218,9 +257,11 @@ function drawWallpaperRough() {
 }
 
 export function createWallpaperSet() {
+  const bumpC = drawWallpaperBump();
   return {
     map: toTex(drawWallpaperAlbedo(), { aniso: 16 }),
-    bump: toTex(drawWallpaperBump(), { repeat: true, aniso: 8, srgb: false }),
+    bump: toTex(bumpC, { repeat: true, aniso: 8, srgb: false }),
+    normal: createNormalMapFromHeight(bumpC, 1.2),   // embossed paper — gentle (Gemini: 1.2)
     rough: toTex(drawWallpaperRough(), { repeat: true, aniso: 8, srgb: false }),
   };
 }
@@ -297,7 +338,7 @@ export function createCarpetSet() {
     wrapBlob(rg, BS, BS, rrng() * BS, rrng() * BS, 10 + rrng() * 34, 'rgba(0,190,0,0.35)', 'rgba(0,240,0,0)');
   }
   const rough = toTex(rc, { aniso: 8, srgb: false });
-  return { map, bump, rough };
+  return { map, bump, normal: createNormalMapFromHeight(bc, 3.0), rough };  // wet carpet — strong fibre relief (Gemini: 3.0)
 }
 
 /* ---------- acoustic tile ceiling with dark T-bar grid ---------- */
@@ -366,7 +407,16 @@ export function createCeilingSet() {
   bg.fillRect(0, 0, BS, 6); bg.fillRect(0, 0, 6, BS);
   bg.fillRect(253, 0, 6, BS); bg.fillRect(0, 253, BS, 6);
   const bump = toTex(bc, { aniso: 8, srgb: false });
-  return { map, bump };
+  const normal = createNormalMapFromHeight(bc, 2.0);   // T-bar raised, gypsum pitted (Gemini: 2.0)
+
+  // roughness: gypsum board 235 (matte), aluminium T-bar rails 85 (semi-gloss sheen under IBL)
+  const rc = canvas(BS, BS), rg = rc.getContext('2d');
+  rg.fillStyle = 'rgb(0,235,0)'; rg.fillRect(0, 0, BS, BS);
+  rg.fillStyle = 'rgb(0,88,0)';
+  rg.fillRect(0, 0, BS, 6); rg.fillRect(0, 0, 6, BS);
+  rg.fillRect(253, 0, 6, BS); rg.fillRect(0, 253, BS, 6);
+  const rough = toTex(rc, { aniso: 8, srgb: false });
+  return { map, bump, normal, rough };
 }
 
 /* ============================================================ ZONE 1 · Poolrooms ceramic tile */
@@ -454,6 +504,7 @@ function makeTileSet({ size = 1024, n = 12, palette, grout, seed, gap = 3, dirt 
     bg.fillRect(brng() * BS, brng() * BS, 2, 2);
   }
   const bump = toTex(bc, { aniso: 8, srgb: false });
+  const normal = createNormalMapFromHeight(bc, 4.5);   // ceramic tiles + recessed grout (Gemini: 4.5)
 
   /* ---------- roughness (512): glossy wet glaze, rough grout ---------- */
   const rc = canvas(BS, BS), rg = rc.getContext('2d');
@@ -473,7 +524,7 @@ function makeTileSet({ size = 1024, n = 12, palette, grout, seed, gap = 3, dirt 
     rg.fillStyle = wg; rg.fillRect(px, py, w, h);
   }
   const rough = toTex(rc, { aniso: 8, srgb: false });
-  return { map, bump, rough };
+  return { map, bump, normal, rough };
 }
 
 const WALL_PALETTE = [['#e6f5f2', 22], ['#d2eeed', 20], ['#c3e8ec', 18], ['#b3e0e9', 14], ['#a2d8e4', 10], ['#f2fbf8', 10], ['#8fd0dd', 6]];
@@ -558,7 +609,7 @@ export function createGrassSet() {
     bg.beginPath(); bg.moveTo(x, y); bg.lineTo(x + Math.sin(a) * len, y - len); bg.stroke();
   }
   const bump = toTex(bc, { aniso: 8, srgb: false });
-  return { map, bump };
+  return { map, bump, normal: createNormalMapFromHeight(bc, 2.0) };
 }
 
 export function createCloudTexture() {
@@ -691,7 +742,7 @@ export function createMarbleSet() {
     bg.fillRect(brng() * 256, brng() * 256, 1 + brng() * 3, 1 + brng() * 3);
   }
   const bump = toTex(bc, { aniso: 4, srgb: false });
-  return { map, bump };
+  return { map, bump, normal: createNormalMapFromHeight(bc, 1.5) };
 }
 
 /* single flower sprite (stem + pastel blossom) for the instanced meadow flowers */
@@ -724,6 +775,51 @@ export function createShadowTexture() {
   gr.addColorStop(0.8, 'rgba(0,0,0,0.12)');
   gr.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* warm radial glow laid under the ceiling troffers (additive light spill, Gemini ⑤) */
+export function createLampGlowTexture() {
+  const S = 256, c = canvas(S, S), g = c.getContext('2d');
+  const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  gr.addColorStop(0.0, 'rgba(255,244,196,0.95)');
+  gr.addColorStop(0.28, 'rgba(255,236,170,0.52)');
+  gr.addColorStop(0.62, 'rgba(255,226,146,0.20)');
+  gr.addColorStop(1.0, 'rgba(255,220,130,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* horizontal foam / froth streaks for the pool waterline (tiles along X) */
+export function createFoamTexture() {
+  const W = 256, H = 64, c = canvas(W, H), g = c.getContext('2d');
+  const rng = mulberry32(4848);
+  g.clearRect(0, 0, W, H);
+  for (let i = 0; i < 240; i++) {
+    const x = rng() * W, y = H * (0.35 + rng() * 0.5), rx = 3 + rng() * 14, ry = 1 + rng() * 3.2;
+    const a = 0.10 + rng() * 0.45;
+    const gr = g.createRadialGradient(x, y, 0, x, y, rx * 1.9);
+    gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr;
+    for (const ox of [-W, 0, W]) { g.save(); g.translate(ox, 0); g.scale(1.9, ry / rx * 1.6); g.beginPath(); g.arc(x, y / (ry / rx * 1.6), rx, 0, TAU); g.fill(); g.restore(); }
+  }
+  return toTex(c, { repeat: true, aniso: 4 });
+}
+
+/* ring of froth where a column meets the water surface */
+export function createFoamRingTexture() {
+  const S = 128, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(5150);
+  g.clearRect(0, 0, S, S);
+  for (let i = 0; i < 150; i++) {
+    const a = rng() * TAU, r = S * (0.33 + rng() * 0.11);
+    const x = S / 2 + Math.cos(a) * r, y = S / 2 + Math.sin(a) * r;
+    const rr = 2 + rng() * 6;
+    const gr = g.createRadialGradient(x, y, 0, x, y, rr);
+    const al = 0.12 + rng() * 0.5;
+    gr.addColorStop(0, `rgba(255,255,255,${al})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, rr, 0, TAU); g.fill();
+  }
   return toTex(c, { repeat: false, aniso: 4 });
 }
 
