@@ -1,5 +1,10 @@
-/* zones.js — builds the three connected liminal zones (all procedural geometry + canvas textures) */
+/* zones.js — builds the three connected liminal zones.
+ * Surfaces: seamless AI-photograph PBR sets (albedo + tangent normal + roughness) loaded locally,
+ * upgraded with world-space macro breakup + contact AO shader patches and real 3D architectural
+ * detail geometry (baseboards, crown moulding, ceiling T-bar grid, recessed troffers, outlets,
+ * vents, conduits, skylight shafts, plinth/capital masonry, pool ladders, overflow grates). */
 import * as THREE from '../vendor/three.module.js';
+import { addMacroFX } from './shaderfx.js';
 import {
   TAU,
   mulberry32,
@@ -11,11 +16,36 @@ import {
   createSkyHoleTexture, createSkyGradientTexture, createPosterTexture, createSunPatchTexture,
   createMarbleSet, createFlowerTexture, createShadowTexture, createWetBandTexture,
   createLampGlowTexture, createFoamTexture, createFoamRingTexture,
+  createOutletPlateTexture, createSwitchPlateTexture, createVentGrilleTexture,
+  createGrateTexture, createRoundVentTexture, createLensDiffuserTexture,
 } from './textures.js';
 
 export const EYE = 1.62;
 
 /* ---------------------------------------------------------------- helpers */
+function composeM(x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) {
+  const m = new THREE.Matrix4();
+  m.compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+    new THREE.Vector3(sx, sy, sz),
+  );
+  return m;
+}
+
+function addInstanced(group, geo, mat, mats, { cast = false, receive = true, renderOrder = null } = {}) {
+  if (!mats || !mats.length) return null;
+  const im = new THREE.InstancedMesh(geo, mat, mats.length);
+  for (let i = 0; i < mats.length; i++) im.setMatrixAt(i, mats[i]);
+  im.instanceMatrix.needsUpdate = true;
+  im.castShadow = cast; im.receiveShadow = receive;
+  im.frustumCulled = false;
+  if (renderOrder != null) im.renderOrder = renderOrder;
+  group.add(im);
+  return im;
+}
+
+const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 function scaleUV(geo, su, sv) {
   const uv = geo.attributes.uv;
   if (!uv) return geo;
@@ -147,19 +177,47 @@ function makeTape(tex, glowColor) {
   return g;
 }
 
-/* exit door assembly */
+/* exit door assembly — jambs + casing trim, dark reveal gap, lever handle, hinges, threshold */
 function makeExitDoor(tex, { w = 1.04, h = 2.1, frameColor = 0x6b5a33, emissive = 0x000000, emissiveIntensity = 0 } = {}) {
   const g = new THREE.Group();
   const frameMat = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.62, emissive, emissiveIntensity });
+  const trimMat = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.5, emissive, emissiveIntensity });
   const doorMat = new THREE.MeshStandardMaterial({ map: tex.door, roughness: 0.62, emissive, emissiveIntensity: emissiveIntensity * 0.55 });
   const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.11, h + 0.12, 0.14), frameMat);
   jambL.position.set(-(w / 2 + 0.055), (h + 0.12) / 2, 0);
   const jambR = jambL.clone(); jambR.position.x = w / 2 + 0.055;
   const lintel = new THREE.Mesh(new THREE.BoxGeometry(w + 0.34, 0.12, 0.14), frameMat);
   lintel.position.set(0, h + 0.06, 0);
+  /* outer casing trim (proud of the wall face, casts its own shadow line) */
+  const casL = new THREE.Mesh(new THREE.BoxGeometry(0.075, h + 0.30, 0.20), trimMat);
+  casL.position.set(-(w / 2 + 0.16), (h + 0.30) / 2, 0.03);
+  const casR = casL.clone(); casR.position.x = w / 2 + 0.16;
+  const casT = new THREE.Mesh(new THREE.BoxGeometry(w + 0.40, 0.085, 0.20), trimMat);
+  casT.position.set(0, h + 0.18, 0.03);
+  /* recessed dark reveal gap behind the door slab so panel edges read as an opening */
+  const gap = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.075, h + 0.05), new THREE.MeshBasicMaterial({ color: 0x070604 }));
+  gap.position.set(0, h / 2 + 0.01, 0.022);
   const panel = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.07), doorMat);
-  panel.position.set(0, h / 2, 0.01);
-  g.add(jambL, jambR, lintel, panel);
+  panel.position.set(0, h / 2, 0.012);
+  /* lever handle on a backplate + 3 hinges on the opposite stile */
+  const brass = new THREE.MeshStandardMaterial({ color: 0xb08a3c, roughness: 0.32, metalness: 0.85, envMapIntensity: 0.8, emissive, emissiveIntensity: emissiveIntensity * 0.4 });
+  const backplate = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.20, 0.010), brass);
+  backplate.position.set(w / 2 - 0.13, 1.02, 0.052);
+  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.026, 0.034), brass);
+  lever.position.set(w / 2 - 0.175, 1.035, 0.068);
+  const leverNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.045, 8), brass);
+  leverNeck.rotation.x = Math.PI / 2; leverNeck.position.set(w / 2 - 0.13, 1.035, 0.060);
+  const hingeMat = new THREE.MeshStandardMaterial({ color: 0x7a6a3e, roughness: 0.4, metalness: 0.75, envMapIntensity: 0.6 });
+  g.add(jambL, jambR, lintel, casL, casR, casT, gap, panel, backplate, lever, leverNeck);
+  for (const hy of [0.32, 1.05, 1.78]) {
+    const hg = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.11, 0.028), hingeMat);
+    hg.position.set(-w / 2 + 0.022, hy, 0.058);
+    g.add(hg);
+  }
+  /* metal threshold strip on the floor */
+  const sill = new THREE.Mesh(new THREE.BoxGeometry(w + 0.26, 0.018, 0.16), hingeMat);
+  sill.position.set(0, 0.010, 0.06);
+  g.add(sill);
   return g;
 }
 
@@ -241,18 +299,42 @@ function buildLobby(tex, opts = {}) {
     picks.push(cell);
   }
 
-  /* ---- PBR materials (albedo + Sobel normal + roughness + baked IBL sheen) ---- */
+  /* ---- photoreal PBR materials (AI photo albedo + tangent normal + roughness) + world-space macro FX ---- */
   const wallMat = new THREE.MeshStandardMaterial({
-    map: tex.wallpaper.map, normalMap: tex.wallpaper.normal, normalScale: new THREE.Vector2(0.8, 0.8),
+    map: tex.wallpaper.map, color: 0xf3e4b6,
+    normalMap: tex.wallpaper.normal, normalScale: new THREE.Vector2(0.62, 0.62),
     roughnessMap: tex.wallpaper.rough, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.07,
   });
   const floorMat = new THREE.MeshStandardMaterial({
-    map: tex.carpet.map, normalMap: tex.carpet.normal, normalScale: new THREE.Vector2(1.15, 1.15),
+    map: tex.carpet.map, color: 0xf4e8c6,
+    normalMap: tex.carpet.normal, normalScale: new THREE.Vector2(1.10, 1.10),
     roughnessMap: tex.carpet.rough, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.12,
   });
   const ceilMat = new THREE.MeshStandardMaterial({
-    map: tex.ceiling.map, normalMap: tex.ceiling.normal, normalScale: new THREE.Vector2(1.0, 1.0),
+    map: tex.ceiling.map, color: 0xf1e7c9,
+    normalMap: tex.ceiling.normal, normalScale: new THREE.Vector2(0.42, 0.42),
     roughnessMap: tex.ceiling.rough, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.04,
+  });
+  /* macro breakup + contact AO + bounced light (shaderfx.js, injected via onBeforeCompile) */
+  addMacroFX(wallMat, {
+    tag: 'lobby-wall', origin: [0, 0], height: H,
+    aoFloor: 0.66, aoFloorSpan: 1.05, aoCeil: 0.46, aoCeilSpan: 0.60,
+    cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.90, cornerStrength: 0.60, cornerFloorK: 0.0,
+    freq: 0.36, macro: 0.95, tintA: [0.92, 0.95, 0.97], tintB: [1.07, 1.00, 0.84],
+    damp: 0.85, dampFreq: 0.165, roughVar: 0.24,
+    bounceColor: [1.0, 0.76, 0.34], bounce: 0.060, bounceSpan: 1.55,
+  });
+  addMacroFX(floorMat, {
+    tag: 'lobby-floor', origin: [0, 0], height: 0,
+    cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.80, cornerStrength: 0.48, cornerFloorK: 1.0,
+    freq: 0.30, macro: 1.0, tintA: [0.90, 0.94, 0.93], tintB: [1.08, 1.00, 0.86],
+    damp: 1.0, dampFreq: 0.14, roughVar: 0.32,
+  });
+  addMacroFX(ceilMat, {
+    tag: 'lobby-ceil', origin: [0, 0], height: 0,
+    cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.95, cornerStrength: 0.32, cornerFloorK: 1.0,
+    freq: 0.28, macro: 0.85, tintA: [0.94, 0.96, 0.96], tintB: [1.04, 1.00, 0.88],
+    damp: 0.52, dampFreq: 0.16, roughVar: 0.20,
   });
 
   /* ---- floor & ceiling ---- */
@@ -260,13 +342,15 @@ function buildLobby(tex, opts = {}) {
     const fg = new THREE.PlaneGeometry(HALF * 2, HALF * 2);
     fg.rotateX(-Math.PI / 2); scaleUV(fg, (HALF * 2) / 2.3, (HALF * 2) / 2.3);
     const floor = new THREE.Mesh(fg, floorMat); floor.position.y = 0; group.add(floor);
+    /* ceiling photo (4x4 acoustic tiles) covers 2.2 m -> 0.55 m tiles, aligned to the 1.1 m 3D T-bar grid */
     const cg = new THREE.PlaneGeometry(HALF * 2, HALF * 2);
-    cg.rotateX(Math.PI / 2); scaleUV(cg, (HALF * 2) / 2.4, (HALF * 2) / 2.4);
+    cg.rotateX(Math.PI / 2); scaleUV(cg, (HALF * 2) / 2.2, (HALF * 2) / 2.2);
     const ceil = new THREE.Mesh(cg, ceilMat); ceil.position.y = H; group.add(ceil);
   }
 
   /* ---- walls ---- */
   const WTH = 0.24;
+  const hSegs = [], vSegs = [];
   // horizontal lines (r = 0..ROWS)
   for (let r = 0; r <= ROWS; r++) {
     let c = 0;
@@ -282,7 +366,9 @@ function buildLobby(tex, opts = {}) {
       scaleUV(geo, len / 2.8, 1);
       const m = new THREE.Mesh(geo, wallMat);
       m.position.set((x1 + x2) / 2, H / 2, z);
+      m.receiveShadow = true;
       group.add(m);
+      hSegs.push({ x1, x2, z, len });
       COLL.push({ x1: x1 - 0.03, z1: z - WTH / 2, x2: x2 + 0.03, z2: z + WTH / 2 });
       c = c2 + 1;
     }
@@ -302,25 +388,71 @@ function buildLobby(tex, opts = {}) {
       scaleUV(geo, len / 2.8, 1);
       const m = new THREE.Mesh(geo, wallMat);
       m.position.set(x, H / 2, (z1 + z2) / 2);
+      m.receiveShadow = true;
       group.add(m);
+      vSegs.push({ z1, z2, x, len });
       COLL.push({ x1: x - WTH / 2, z1: z1 - 0.03, x2: x + WTH / 2, z2: z2 + 0.03 });
       r = r2 + 1;
     }
   }
 
-  /* ---- ceiling troffers: 3D metal trays + HDR emissive panels (instanced, 2 draw calls) ---- */
-  const trayGeo = new THREE.BoxGeometry(1.44, 0.05, 0.84);
-  const trayMat = new THREE.MeshStandardMaterial({ color: 0x3c3520, roughness: 0.5, metalness: 0.45 });
-  const trayMesh = new THREE.InstancedMesh(trayGeo, trayMat, COLS * ROWS);
-  const panelGeo = new THREE.PlaneGeometry(1.22, 0.62); panelGeo.rotateX(Math.PI / 2);
-  const panelMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  /* ---- 3D architectural trim: protruding wood baseboard + crown moulding on every wall face ---- */
+  {
+    const bh = 0.16, bd = 0.055, ch = 0.11, cd = 0.065, cy = H - ch / 2;
+    const baseMats = [], crownMats = [];
+    for (const seg of hSegs) {
+      const cx = (seg.x1 + seg.x2) / 2, L = seg.len + 0.02;
+      for (const side of [-1, 1]) {
+        baseMats.push(composeM(cx, bh / 2, seg.z + side * (WTH / 2 + bd / 2), 0, 0, 0, L, bh, bd));
+        crownMats.push(composeM(cx, cy, seg.z + side * (WTH / 2 + cd / 2), 0, 0, 0, L, ch, cd));
+      }
+    }
+    for (const seg of vSegs) {
+      const cz = (seg.z1 + seg.z2) / 2, L = seg.len + 0.02;
+      for (const side of [-1, 1]) {
+        baseMats.push(composeM(seg.x + side * (WTH / 2 + bd / 2), bh / 2, cz, 0, 0, 0, bd, bh, L));
+        crownMats.push(composeM(seg.x + side * (WTH / 2 + cd / 2), cy, cz, 0, 0, 0, cd, ch, L));
+      }
+    }
+    addInstanced(group, UNIT_BOX, new THREE.MeshStandardMaterial({ color: 0x4e3f25, roughness: 0.42, metalness: 0.0, envMapIntensity: 0.22 }), baseMats);
+    addInstanced(group, UNIT_BOX, new THREE.MeshStandardMaterial({ color: 0xc9bb86, roughness: 0.6, metalness: 0.0, envMapIntensity: 0.08 }), crownMats);
+  }
+
+  /* ---- 3D suspended-ceiling T-bar aluminium grid every 1.1 m (aligned to the photo tile joints) ---- */
+  {
+    const barMat = new THREE.MeshStandardMaterial({ color: 0x9a927a, roughness: 0.36, metalness: 0.72, envMapIntensity: 0.55 });
+    const barMats = [];
+    for (let k = -18; k <= 18; k++) {
+      const p = k * 1.1;
+      barMats.push(composeM(0, H - 0.024, p, 0, 0, 0, HALF * 2, 0.048, 0.05));
+      barMats.push(composeM(p, H - 0.024, 0, 0, 0, 0, 0.05, 0.048, HALF * 2));
+    }
+    addInstanced(group, UNIT_BOX, barMat, barMats);
+  }
+
+  /* ---- recessed fluorescent troffers: 10 cm deep extruded metal frame + recessed prismatic lens ---- */
+  const frameOW = 1.54, frameOD = 0.94, frameIW = 1.20, frameID = 0.60, frameDepth = 0.10;
+  const frameShape = new THREE.Shape();
+  frameShape.moveTo(-frameOW / 2, -frameOD / 2); frameShape.lineTo(frameOW / 2, -frameOD / 2);
+  frameShape.lineTo(frameOW / 2, frameOD / 2); frameShape.lineTo(-frameOW / 2, frameOD / 2); frameShape.closePath();
+  const frameHole = new THREE.Path();
+  frameHole.moveTo(-frameIW / 2, -frameID / 2); frameHole.lineTo(-frameIW / 2, frameID / 2);
+  frameHole.lineTo(frameIW / 2, frameID / 2); frameHole.lineTo(frameIW / 2, -frameID / 2); frameHole.closePath();
+  frameShape.holes.push(frameHole);
+  const frameGeo = new THREE.ExtrudeGeometry(frameShape, { depth: frameDepth, bevelEnabled: false, curveSegments: 1 });
+  frameGeo.rotateX(-Math.PI / 2);
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x857d61, roughness: 0.38, metalness: 0.62, envMapIntensity: 0.55 });
+  const frameMesh = new THREE.InstancedMesh(frameGeo, frameMat, COLS * ROWS);
+  frameMesh.frustumCulled = false;
+  const panelGeo = new THREE.PlaneGeometry(frameIW - 0.006, frameID - 0.006); panelGeo.rotateX(Math.PI / 2);
+  const panelMat = new THREE.MeshBasicMaterial({ map: tex.lensDiffuser, color: 0xffffff, toneMapped: false });
   const panelMesh = new THREE.InstancedMesh(panelGeo, panelMat, COLS * ROWS);
-  trayMesh.frustumCulled = false; panelMesh.frustumCulled = false;
+  panelMesh.frustumCulled = false;
   const ON_COL = hdr(1.28, 1.12, 0.72);
   const OFF_COL = hdr(0.10, 0.085, 0.05);
   const tmpM = new THREE.Matrix4();
   const panels = [];
-  /* additive warm light-spill plane under every troffer (Gemini ⑤: baked bloom without volumetrics) */
+  /* additive warm light-spill plane under every troffer (baked bloom without volumetrics) */
   const lampGlowGeo = new THREE.PlaneGeometry(2.5, 1.65); lampGlowGeo.rotateX(Math.PI / 2);
   const lampGlowMat = new THREE.MeshBasicMaterial({
     map: tex.lampGlow, color: hdr(1.0, 0.9, 0.62), transparent: true, opacity: 0.24,
@@ -333,18 +465,78 @@ function buildLobby(tex, opts = {}) {
     let idx = 0;
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
       const x = cellX(c), z = cellZ(r);
-      tmpM.makeTranslation(x, H - 0.026, z); trayMesh.setMatrixAt(idx, tmpM);
-      tmpM.makeTranslation(x, H - 0.058, z); panelMesh.setMatrixAt(idx, tmpM);
+      tmpM.makeTranslation(x, H - frameDepth, z); frameMesh.setMatrixAt(idx, tmpM);
+      tmpM.makeTranslation(x, H - 0.048, z); panelMesh.setMatrixAt(idx, tmpM);
       panelMesh.setColorAt(idx, ON_COL);
       tmpM.makeTranslation(x, H - 0.072, z); lampGlowMesh.setMatrixAt(idx, tmpM);
       panels.push({ x, z, idx, offUntil: 0, seed: rng() * 100, k: 1 });
       idx++;
     }
-    trayMesh.instanceMatrix.needsUpdate = true;
+    frameMesh.instanceMatrix.needsUpdate = true;
     panelMesh.instanceMatrix.needsUpdate = true;
     panelMesh.instanceColor.needsUpdate = true;
     lampGlowMesh.instanceMatrix.needsUpdate = true;
-    group.add(trayMesh, panelMesh, lampGlowMesh);
+    group.add(frameMesh, panelMesh, lampGlowMesh);
+  }
+
+  /* ---- wall fittings: outlet plates, light switches, return-air vents, surface conduit + clamps ---- */
+  {
+    const outletMats = [], switchMats = [], ventMats = [], conduitMats = [], clampMats = [], jboxMats = [];
+    const drng = mulberry32(9137);
+    const addDetailForSide = (seg, isH, side) => {
+      const len = seg.len;
+      const faceX = isH ? null : seg.x + side * (WTH / 2);
+      const faceZ = isH ? seg.z + side * (WTH / 2) : null;
+      const ry = isH ? (side > 0 ? 0 : Math.PI) : (side > 0 ? Math.PI / 2 : -Math.PI / 2);
+      const nx = isH ? 0 : side, nz = isH ? side : 0;
+      const alongPos = (along) => (isH ? { x: seg.x1 + along, z: faceZ } : { x: faceX, z: seg.z1 + along });
+      // duplex outlets low on the wall
+      let s = 0.9 + drng() * 1.6;
+      while (s < len - 0.5) {
+        if (drng() < 0.68) {
+          const p = alongPos(s);
+          outletMats.push(composeM(p.x + nx * 0.010, 0.30, p.z + nz * 0.010, 0, ry, 0, 1, 1, 1));
+        }
+        s += 3.0 + drng() * 2.7;
+      }
+      // light switch near a wall end
+      if (len >= 2.6 && drng() < 0.62) {
+        const p = alongPos(drng() < 0.5 ? 0.56 : len - 0.56);
+        switchMats.push(composeM(p.x + nx * 0.010, 1.12, p.z + nz * 0.010, 0, ry, 0, 1, 1, 1));
+      }
+      // steel return-air vent grille high on the wall
+      if (len >= 3.4 && drng() < 0.52) {
+        const p = alongPos(1.35 + drng() * (len - 2.7));
+        ventMats.push(composeM(p.x + nx * 0.016, 2.55, p.z + nz * 0.016, 0, ry, 0, 1, 1, 1));
+      }
+      // surface-mounted conduit run near the ceiling with clamps + junction box
+      if (len >= 2.8 && drng() < 0.42) {
+        const cy = 2.76, r = 0.022;
+        if (isH) {
+          const cx = (seg.x1 + seg.x2) / 2, zc = faceZ + side * (r + 0.010);
+          conduitMats.push(composeM(cx, cy, zc, 0, 0, Math.PI / 2, 1, len - 0.12, 1));
+          for (let cs = 0.45; cs < len; cs += 2.2) clampMats.push(composeM(seg.x1 + cs, cy, faceZ + side * 0.016, 0, 0, 0, 0.05, 0.075, 0.075));
+          if (drng() < 0.6) jboxMats.push(composeM(seg.x1 + 0.34, cy, faceZ + side * 0.030, 0, 0, 0, 0.115, 0.115, 0.05));
+        } else {
+          const cz = (seg.z1 + seg.z2) / 2, xc = faceX + side * (r + 0.010);
+          conduitMats.push(composeM(xc, cy, cz, Math.PI / 2, 0, 0, 1, len - 0.12, 1));
+          for (let cs = 0.45; cs < len; cs += 2.2) clampMats.push(composeM(faceX + side * 0.016, cy, seg.z1 + cs, 0, 0, 0, 0.075, 0.075, 0.05));
+          if (drng() < 0.6) jboxMats.push(composeM(faceX + side * 0.030, cy, seg.z1 + 0.34, 0, 0, 0, 0.05, 0.115, 0.115));
+        }
+      }
+    };
+    for (const seg of hSegs) for (const side of [-1, 1]) addDetailForSide(seg, true, side);
+    for (const seg of vSegs) for (const side of [-1, 1]) addDetailForSide(seg, false, side);
+
+    const plateGeo = new THREE.BoxGeometry(0.085, 0.125, 0.014);
+    const ventGeo = new THREE.BoxGeometry(0.64, 0.36, 0.028);
+    const conduitGeo = new THREE.CylinderGeometry(0.022, 0.022, 1, 8);
+    addInstanced(group, plateGeo, new THREE.MeshStandardMaterial({ map: tex.outletPlate, roughness: 0.55 }), outletMats);
+    addInstanced(group, plateGeo, new THREE.MeshStandardMaterial({ map: tex.switchPlate, roughness: 0.55 }), switchMats);
+    addInstanced(group, ventGeo, new THREE.MeshStandardMaterial({ map: tex.ventGrille, roughness: 0.48, metalness: 0.4, envMapIntensity: 0.3 }), ventMats);
+    addInstanced(group, conduitGeo, new THREE.MeshStandardMaterial({ color: 0xa89d7c, roughness: 0.48, metalness: 0.3, envMapIntensity: 0.25 }), conduitMats);
+    addInstanced(group, UNIT_BOX, new THREE.MeshStandardMaterial({ color: 0x8d8468, roughness: 0.5, metalness: 0.4 }), clampMats);
+    addInstanced(group, UNIT_BOX, new THREE.MeshStandardMaterial({ color: 0x9b9276, roughness: 0.45, metalness: 0.35 }), jboxMats);
   }
 
   /* ---- moody lighting: dim ambient + pools of warm fluorescent light ---- */
@@ -563,7 +755,7 @@ void main(){
   vec3 skyCol = mix(vec3(0.24, 0.42, 0.46), uSky * 0.62, smoothstep(0.0, 0.75, R.y));
   /* procedural skylight reflection: trace the reflected ray up to the ceiling (y = 7.5)
      and test whether it lands inside one of the 4 skylight openings */
-  float tHit = (7.5 - vWorld.y) / max(R.y, 0.06);
+  float tHit = (8.66 - vWorld.y) / max(R.y, 0.06);
   vec2 hp = vWorld.xz + R.xz * tHit;
   float inX = 1.0 - smoothstep(1.7, 2.15, abs(hp.x));
   float inZ = 0.0;
@@ -624,12 +816,14 @@ function addPoolWaterFX(mat, shared) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vPWPos;\nvarying vec3 vPWNormal;\n${CAUSTIC_GLSL}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        /*LMK_ROUGH*/
         float poolWallWet = smoothstep(0.30, 0.88, vPWPos.y + 0.07 * sin(vPWPos.x * 2.7 + vPWPos.z * 2.1));
         float poolFloorMul = mix(0.70, 1.0, smoothstep(0.0, 0.30, vPWPos.y));
         diffuseColor.rgb *= mix(0.50, 1.0, poolWallWet) * poolFloorMul;
         roughnessFactor *= mix(0.30, 1.0, smoothstep(0.30, 1.05, vPWPos.y));
       `)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        /*LMK_EMIS*/
         {
           float wy = vPWPos.y;
           float wallMask = smoothstep(0.08, 0.34, wy) * (1.0 - smoothstep(1.15, 2.0, wy));
@@ -653,7 +847,7 @@ function buildPool(tex, opts = {}) {
   const group = new THREE.Group(); group.name = 'zone1'; group.position.copy(origin);
   const COLL = [];
   const H = 7.5, XW = 13, ZL = 24;
-  const TU = 1.44; // tile texture covers 1.44m (12cm tiles)
+  const TU = 1.0; // photo tile texture covers 1.0 m (10 cm mosaic on walls, 5 cm on floor)
 
   const shared = {
     uCausticTex: { value: tex.caustic },
@@ -662,27 +856,48 @@ function buildPool(tex, opts = {}) {
     uCausticStr: { value: 0.30 },
   };
 
-  /* ---- materials (glazed ceramic + Sobel normalMap + HDR IBL reflections) ---- */
+  /* ---- photoreal glazed ceramic (AI mosaic photo + tangent normal + roughness + caustic/wet FX + macro FX) ---- */
   const wallMat = addPoolWaterFX(new THREE.MeshStandardMaterial({
-    map: tex.poolWall.map, normalMap: tex.poolWall.normal, normalScale: new THREE.Vector2(1.25, 1.25),
-    roughnessMap: tex.poolWall.rough, roughness: 1.0, metalness: 0.0, color: 0xd2e2e0, envMapIntensity: 0.24,
+    map: tex.poolWall.map, normalMap: tex.poolWall.normal, normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: tex.poolWall.rough, roughness: 1.0, metalness: 0.0, color: 0xf2f8f6, envMapIntensity: 0.26,
   }), shared);
   const floorMat = addPoolWaterFX(new THREE.MeshStandardMaterial({
-    map: tex.poolFloor.map, normalMap: tex.poolFloor.normal, normalScale: new THREE.Vector2(1.25, 1.25),
-    roughnessMap: tex.poolFloor.rough, roughness: 1.0, metalness: 0.0, color: 0x9ec6c6, envMapIntensity: 0.24,
+    map: tex.poolFloor.map, normalMap: tex.poolFloor.normal, normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: tex.poolFloor.rough, roughness: 1.0, metalness: 0.0, color: 0xe2f1f2, envMapIntensity: 0.26,
   }), shared);
   const ceilMat = new THREE.MeshStandardMaterial({
     map: tex.poolCeil.map, normalMap: tex.poolCeil.normal, normalScale: new THREE.Vector2(0.9, 0.9),
-    roughnessMap: tex.poolCeil.rough, roughness: 1.0, metalness: 0.0, color: 0xc6d6d2, emissive: 0x3f8e96, emissiveIntensity: 0.15, envMapIntensity: 0.07,
+    roughnessMap: tex.poolCeil.rough, roughness: 1.0, metalness: 0.0, color: 0xdbe6e2, emissive: 0x3f8e96, emissiveIntensity: 0.24, envMapIntensity: 0.07,
   });
   const colMat = addPoolWaterFX(new THREE.MeshStandardMaterial({
     map: tex.poolCol.map, normalMap: tex.poolCol.normal, normalScale: new THREE.Vector2(1.2, 1.2),
     roughnessMap: tex.poolCol.rough, roughness: 1.0, metalness: 0.0, color: 0xd8e6e4, envMapIntensity: 0.20,
   }), shared);
   const archMat = addPoolWaterFX(new THREE.MeshStandardMaterial({
-    map: tex.poolWall.map, normalMap: tex.poolWall.normal, normalScale: new THREE.Vector2(1.25, 1.25),
-    roughnessMap: tex.poolWall.rough, roughness: 1.0, metalness: 0.0, color: 0xd2e2e0, envMapIntensity: 0.24,
+    map: tex.poolWall.map, normalMap: tex.poolWall.normal, normalScale: new THREE.Vector2(1.35, 1.35),
+    roughnessMap: tex.poolWall.rough, roughness: 1.0, metalness: 0.0, color: 0xeef6f4, envMapIntensity: 0.26,
   }), shared);
+  /* world-space macro breakup + contact AO + cool water bounce (stacked on the pool caustic FX) */
+  const poolMacro = {
+    origin: [220, 0], height: H, aoFloor: 0.42, aoFloorSpan: 0.70, aoCeil: 0.50, aoCeilSpan: 0.78,
+    freq: 0.24, macro: 0.82, tintA: [0.90, 0.97, 0.98], tintB: [1.06, 1.01, 0.93],
+    damp: 0.95, dampFreq: 0.15, roughVar: 0.16,
+    bounceColor: [0.50, 0.90, 0.96], bounce: 0.040, bounceSpan: 1.9,
+  };
+  addMacroFX(wallMat, { ...poolMacro, tag: 'pool-wall' });
+  addMacroFX(archMat, { ...poolMacro, tag: 'pool-arch' });
+  addMacroFX(colMat, { ...poolMacro, tag: 'pool-col' });
+  addMacroFX(floorMat, {
+    tag: 'pool-floor', origin: [220, 0], height: 0,
+    poolEdge: { x: XW, z: ZL, span: 1.4, strength: 0.55 },
+    freq: 0.22, macro: 0.72, tintA: [0.89, 0.98, 0.98], tintB: [1.05, 1.01, 0.92],
+    damp: 0.85, dampFreq: 0.13, roughVar: 0.20,
+  });
+  addMacroFX(ceilMat, {
+    tag: 'pool-ceil', origin: [220, 0], height: 0,
+    freq: 0.24, macro: 0.68, tintA: [0.92, 0.97, 0.98], tintB: [1.05, 1.02, 0.95],
+    damp: 0.80, dampFreq: 0.16, roughVar: 0.14,
+  });
 
   /* ---- floor ---- */
   {
@@ -729,7 +944,7 @@ function buildPool(tex, opts = {}) {
     COLL.push({ x1: XW, z1: -ZL - 2, x2: XW + 2, z2: ZL + 2 });
   }
 
-  /* ---- arcade: 2 rows of arch panels + columns ---- */
+  /* ---- arcade: 2 rows of arch panels + columns (with 3D plinths, capitals, impost blocks, arch trim) ---- */
   const columnPos = [];
   const pierPos = [];
   {
@@ -744,8 +959,11 @@ function buildPool(tex, opts = {}) {
     scaleUV(archGeo, 1 / TU, 1 / TU);
     const bayCenters = [-21, -15, -9, -3, 3, 9, 15, 21];
     const colGeo = new THREE.BoxGeometry(1.12, H, 1.12); scaleUV(colGeo, 1.12 / TU, H / TU);
-    const capGeo = new THREE.BoxGeometry(1.34, 0.36, 1.34); scaleUV(capGeo, 1.3 / TU, 0.4 / TU);
-    const baseGeo = new THREE.BoxGeometry(1.34, 0.5, 1.34); scaleUV(baseGeo, 1.3 / TU, 0.5 / TU);
+    /* glazed ceramic trim material (plain, shares the pool wet / caustic FX) */
+    const trimCeramic = addPoolWaterFX(new THREE.MeshStandardMaterial({ color: 0xdcefed, roughness: 0.20, metalness: 0.0, envMapIntensity: 0.38 }), shared);
+    const trimWhite = addPoolWaterFX(new THREE.MeshStandardMaterial({ color: 0xf3fbf9, roughness: 0.16, metalness: 0.0, envMapIntensity: 0.42 }), shared);
+    const plinth1 = [], plinth2 = [], impost1 = [], impost2 = [], coping = [], jambs = [], arcs = [];
+    const colBase1 = [], colBase2 = [], colCap1 = [], colCap2 = [];
     for (const sign of [-1, 1]) {
       const ax = sign * 8.5;
       for (const zc of bayCenters) {
@@ -756,16 +974,33 @@ function buildPool(tex, opts = {}) {
         COLL.push({ x1: ax - 0.62, x2: ax + 0.62, z1: zc - 3.05, z2: zc - OPEN });
         COLL.push({ x1: ax - 0.62, x2: ax + 0.62, z1: zc + OPEN, z2: zc + 3.05 });
         pierPos.push([ax, zc - 2.5], [ax, zc + 2.5]);
+        for (const sz of [-1, 1]) {
+          const pz = zc + sz * 2.5;
+          plinth1.push(composeM(ax, 0.05, pz, 0, 0, 0, 1.26, 0.30, 1.20));
+          plinth2.push(composeM(ax, 0.36, pz, 0, 0, 0, 1.14, 0.32, 1.08));
+          impost1.push(composeM(ax, SPRING - 0.19, pz, 0, 0, 0, 1.14, 0.22, 1.08));
+          impost2.push(composeM(ax, SPRING + 0.065, pz, 0, 0, 0, 1.28, 0.13, 1.22));
+          for (const sx of [-1, 1]) jambs.push(composeM(ax + sx * 0.28, SPRING / 2, zc + sz * OPEN, 0, 0, 0, 0.12, SPRING, 0.15));
+        }
+        for (const sx of [-1, 1]) arcs.push(composeM(ax + sx * 0.28, SPRING, zc, 0, Math.PI / 2, 0, 1, 1, 1));
+        coping.push(composeM(ax, H + 0.09, zc, 0, 0, 0, 0.82, 0.18, 6.10));
       }
       for (let k = 0; k <= 8; k++) {
         const zb = -24 + k * 6;
         const col = new THREE.Mesh(colGeo, colMat); col.position.set(ax, H / 2, zb);
         col.castShadow = true; col.receiveShadow = true; group.add(col);
-        const cap = new THREE.Mesh(capGeo, colMat); cap.position.set(ax, H - 0.18, zb); cap.castShadow = true; group.add(cap);
-        const base = new THREE.Mesh(baseGeo, colMat); base.position.set(ax, 0.25, zb); base.castShadow = true; base.receiveShadow = true; group.add(base);
+        colBase1.push(composeM(ax, 0.08, zb, 0, 0, 0, 1.56, 0.16, 1.56));
+        colBase2.push(composeM(ax, 0.34, zb, 0, 0, 0, 1.40, 0.36, 1.40));
+        colCap1.push(composeM(ax, 7.02, zb, 0, 0, 0, 1.40, 0.34, 1.40));
+        colCap2.push(composeM(ax, H - 0.10, zb, 0, 0, 0, 1.58, 0.20, 1.58));
         columnPos.push([ax, zb]);
       }
     }
+    addInstanced(group, UNIT_BOX, trimCeramic, [...plinth1, ...plinth2, ...colBase1, ...colBase2], { cast: true });
+    addInstanced(group, UNIT_BOX, trimWhite, [...impost1, ...impost2, ...colCap1, ...colCap2, ...coping], { cast: true });
+    addInstanced(group, UNIT_BOX, trimWhite, jambs, { cast: true });
+    const arcGeo = new THREE.TorusGeometry(OPEN + 0.045, 0.085, 8, 30, Math.PI);
+    addInstanced(group, arcGeo, trimWhite, arcs, { cast: true });
   }
 
   /* ---- soft AO contact shadows under columns & piers (instanced decals on the floor) ---- */
@@ -799,8 +1034,9 @@ function buildPool(tex, opts = {}) {
     }
   }
 
-  /* ---- ceiling with 4 skylight openings ---- */
+  /* ---- ceiling with 4 deep recessed skylight wells (1.16 m real shafts, not flat glow panels) ---- */
   const skylights = [-15, -5, 5, 15];
+  const SKY_Y = 8.66; // top plane of the 1.16 m deep light wells
   {
     const slab = (w, d, x, z) => {
       const geo = new THREE.BoxGeometry(w, 0.36, d);
@@ -811,13 +1047,32 @@ function buildPool(tex, opts = {}) {
     slab(11, 48, -7.5, 0);
     slab(11, 48, 7.5, 0);
     slab(4, 6, 0, -21); slab(4, 4, 0, -10); slab(4, 4, 0, 0); slab(4, 4, 0, 10); slab(4, 6, 0, 21);
-    // blazing sky above the openings (HDR → strong bloom)
-    const skyGeo = new THREE.PlaneGeometry(7, 44); skyGeo.rotateX(Math.PI / 2);
+    // blazing sky seen through the top of the shafts (HDR → strong bloom)
+    const skyGeo = new THREE.PlaneGeometry(5.4, 44); skyGeo.rotateX(Math.PI / 2);
     const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ map: tex.skyHole, color: hdr(0.95, 1.06, 1.06), toneMapped: false }));
-    sky.position.set(0, 10.6, 0); group.add(sky);
+    sky.position.set(0, SKY_Y + 0.02, 0); group.add(sky);
+    // white tiled shaft lining + cove ledge at the ceiling opening + luminous inner rim bounce light
+    const shaftMat = new THREE.MeshStandardMaterial({ color: 0xf4fbf8, roughness: 0.30, metalness: 0.0, emissive: 0x86d3d9, emissiveIntensity: 0.34, envMapIntensity: 0.75 });
+    const coveMat = new THREE.MeshStandardMaterial({ color: 0xfbfdf9, roughness: 0.26, metalness: 0.0, emissive: 0x9adfe2, emissiveIntensity: 0.24, envMapIntensity: 0.95 });
+    const rimMat = new THREE.MeshBasicMaterial({ color: hdr(1.12, 1.30, 1.28), toneMapped: false });
+    const SH_D = SKY_Y - H; // 1.16 m deep well
+    const wallX = new THREE.BoxGeometry(0.12, SH_D, 6.24), wallZ = new THREE.BoxGeometry(4.24, SH_D, 0.12);
+    const coveX = new THREE.BoxGeometry(0.22, 0.12, 6.30), coveZ = new THREE.BoxGeometry(4.18, 0.12, 0.22);
+    const rimX = new THREE.BoxGeometry(0.045, 0.10, 6.04), rimZ = new THREE.BoxGeometry(4.04, 0.10, 0.045);
+    const cy = H + SH_D / 2;
     for (const zc of skylights) {
+      for (const sx of [-1, 1]) {
+        const w = new THREE.Mesh(wallX, shaftMat); w.position.set(sx * 2.06, cy, zc); group.add(w);
+        const c = new THREE.Mesh(coveX, coveMat); c.position.set(sx * 1.92, H + 0.07, zc); c.castShadow = true; group.add(c);
+        const r = new THREE.Mesh(rimX, rimMat); r.position.set(sx * 1.995, SKY_Y - 0.12, zc); group.add(r);
+      }
+      for (const sz of [-1, 1]) {
+        const w = new THREE.Mesh(wallZ, shaftMat); w.position.set(0, cy, zc + sz * 3.06); group.add(w);
+        const c = new THREE.Mesh(coveZ, coveMat); c.position.set(0, H + 0.07, zc + sz * 2.92); c.castShadow = true; group.add(c);
+        const r = new THREE.Mesh(rimZ, rimMat); r.position.set(0, SKY_Y - 0.12, zc + sz * 2.995); group.add(r);
+      }
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex.glow, color: hdr(0.8, 0.8, 0.7), transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false }));
-      sp.scale.set(4.6, 5.8, 1); sp.position.set(0, 7.5, zc); group.add(sp);
+      sp.scale.set(4.6, 5.8, 1); sp.position.set(0, H + 0.3, zc); group.add(sp);
     }
   }
 
@@ -857,18 +1112,6 @@ function buildPool(tex, opts = {}) {
       group.add(patch);
     }
   }
-  // skylight frames
-  {
-    const fMat = new THREE.MeshStandardMaterial({ color: 0xf8fcfa, roughness: 0.4, envMapIntensity: 1.0 });
-    const fx = new THREE.BoxGeometry(0.18, 0.52, 6.36), fz = new THREE.BoxGeometry(4.36, 0.52, 0.18);
-    for (const zc of skylights) {
-      const a = new THREE.Mesh(fx, fMat); a.position.set(-2.06, H + 0.02, zc); a.castShadow = true; group.add(a);
-      const b = new THREE.Mesh(fx, fMat); b.position.set(2.06, H + 0.02, zc); b.castShadow = true; group.add(b);
-      const c1 = new THREE.Mesh(fz, fMat); c1.position.set(0, H + 0.02, zc - 3.06); c1.castShadow = true; group.add(c1);
-      const d1 = new THREE.Mesh(fz, fMat); d1.position.set(0, H + 0.02, zc + 3.06); d1.castShadow = true; group.add(d1);
-    }
-  }
-
   /* ---- water surface (custom shader) ---- */
   const waterUniforms = {
     uTime: { value: 0 },
@@ -974,21 +1217,55 @@ function buildPool(tex, opts = {}) {
   addFloat(1.5, 8.6, 0xffe08a, 1.7, 0.38, 0.12);
   addFloat(-2.2, -9.5, 0x9fe6d2, 3.1, 0.38, 0.12);
   addFloat(-6.2, 2.5, 0xfff3e0, 4.4, 0.38, 0.12);
+  /* ---- stainless pool ladders: rails, curved return bends, step treads, wall escutcheons ---- */
   {
-    const metal = new THREE.MeshStandardMaterial({ color: 0xd6e6ea, roughness: 0.18, metalness: 0.9 });
-    const lg = new THREE.Group();
-    for (const dz of [-0.22, 0.22]) {
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.05, 10), metal);
-      rail.position.set(0, 0.52, dz); rail.castShadow = true; lg.add(rail);
-      const bend = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.03, 8, 16, Math.PI), metal);
-      bend.position.set(-0.13, 1.05, dz); bend.rotation.y = Math.PI / 2; bend.rotation.z = 0; lg.add(bend);
-    }
-    for (const dy of [0.45, 0.75]) {
-      const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.44, 8), metal);
-      rung.rotation.x = Math.PI / 2; rung.position.set(0, dy, 0); lg.add(rung);
-    }
-    lg.position.set(-12.55, 0.05, 7.5);
-    group.add(lg);
+    const metal = new THREE.MeshStandardMaterial({ color: 0xdbe8ea, roughness: 0.16, metalness: 0.92, envMapIntensity: 0.9 });
+    const makeLadder = () => {
+      const lg = new THREE.Group();
+      for (const dz of [-0.24, 0.24]) {
+        const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 1.10, 12), metal);
+        rail.position.set(0.34, 0.37, dz); rail.castShadow = true; lg.add(rail);
+        // quarter-circle return bend connecting the rail top back to the wall
+        const bend = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.030, 8, 18, Math.PI / 2), metal);
+        bend.position.set(0.17, 0.92, dz); lg.add(bend);
+        const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.20, 10), metal);
+        topBar.rotation.z = Math.PI / 2; topBar.position.set(0.07, 1.09, dz); lg.add(topBar);
+        const fl = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.078, 0.022, 16), metal);
+        fl.rotation.z = Math.PI / 2; fl.position.set(0.012, 1.09, dz); lg.add(fl);
+      }
+      for (const dy of [0.30, 0.15, 0.02]) {
+        const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.48, 10), metal);
+        rung.rotation.x = Math.PI / 2; rung.position.set(0.34, dy, 0); lg.add(rung);
+        const tread = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.018, 0.46), metal);
+        tread.position.set(0.34, dy + 0.022, 0); lg.add(tread);
+      }
+      return lg;
+    };
+    const lad1 = makeLadder(); lad1.position.set(-XW + 0.01, 0, 7.5); group.add(lad1);
+    const lad2 = makeLadder(); lad2.rotation.y = Math.PI; lad2.position.set(XW - 0.01, 0, -8.0); group.add(lad2);
+  }
+
+  /* ---- stainless overflow drain grates along the waterline ---- */
+  {
+    const grateMat = new THREE.MeshStandardMaterial({ map: tex.grate, color: 0xd7e0de, roughness: 0.30, metalness: 0.78, envMapIntensity: 0.6 });
+    const mkGrate = (len, x, z, ry) => {
+      const g = new THREE.PlaneGeometry(len, 0.19);
+      scaleUV(g, len / 0.34, 1);
+      const m = new THREE.Mesh(g, grateMat);
+      m.position.set(x, 0.352, z); m.rotation.y = ry; group.add(m);
+    };
+    for (const gx of [-9.2, 0, 9.2]) { mkGrate(8.2, gx, -ZL + 0.012, 0); mkGrate(8.2, gx, ZL - 0.012, Math.PI); }
+    for (const gz of [-16.2, -5.4, 5.4, 16.2]) { mkGrate(10.2, -XW + 0.012, gz, Math.PI / 2); mkGrate(10.2, XW - 0.012, gz, -Math.PI / 2); }
+  }
+
+  /* ---- round tile-wall exhaust vents high on the perimeter walls ---- */
+  {
+    const rvMat = new THREE.MeshStandardMaterial({ map: tex.roundVent, transparent: true, alphaTest: 0.35, roughness: 0.42, metalness: 0.25, envMapIntensity: 0.35 });
+    const rvGeo = new THREE.PlaneGeometry(0.62, 0.62);
+    const put = (x, z, ry) => { const m = new THREE.Mesh(rvGeo, rvMat); m.position.set(x, 5.55, z); m.rotation.y = ry; group.add(m); };
+    put(-5.5, -ZL + 0.012, 0); put(5.5, -ZL + 0.012, 0); put(-5.5, ZL - 0.012, Math.PI); put(5.5, ZL - 0.012, Math.PI);
+    put(-XW + 0.012, -11.5, Math.PI / 2); put(-XW + 0.012, 11.5, Math.PI / 2);
+    put(XW - 0.012, -11.5, -Math.PI / 2); put(XW - 0.012, 11.5, -Math.PI / 2);
   }
 
   /* ---- exit door (white, glowing) at north wall ---- */
@@ -1001,8 +1278,8 @@ function buildPool(tex, opts = {}) {
   doorGlow.scale.set(3.0, 3.6, 1); doorGlow.position.set(0, 1.5, -ZL + 0.35); group.add(doorGlow);
 
   /* ---- lights ---- */
-  const hemi = new THREE.HemisphereLight(0xd8f6ff, 0x0b4a58, 0.16); group.add(hemi);
-  const amb = new THREE.AmbientLight(0x4fb4c0, 0.04); group.add(amb);
+  const hemi = new THREE.HemisphereLight(0xd8f6ff, 0x0b4a58, 0.22); group.add(hemi);
+  const amb = new THREE.AmbientLight(0x4fb4c0, 0.06); group.add(amb);
   const sun = new THREE.DirectionalLight(0xfff2d6, 1.70);
   sun.position.set(-0.42 * 48, 48, 0.18 * 48); group.add(sun);
   const sunTarget = new THREE.Object3D(); sunTarget.position.set(0, 0, 0); group.add(sunTarget); sun.target = sunTarget;
@@ -1078,7 +1355,7 @@ function buildPool(tex, opts = {}) {
     fragments, door: { x: 0, z: -ZL + 1.25, r: 2.6, group: doorGroup, sign: doorSign },
     observerSpots, observerY: 0.34, sun, envMap: null,
     fog: { color: 0x86d6da, density: 0.010, viewDist: 62 },
-    bg: 0x86d6da, exposure: 0.90,
+    bg: 0x86d6da, exposure: 0.98,
     grade: {
       contrast: 1.14, sat: 1.02, gain: [0.97, 1.01, 1.035], lift: [0.0, 0.008, 0.013],
       shadowTint: [-0.014, 0.006, 0.024], highTint: [0.02, 0.016, 0.0],
@@ -1244,27 +1521,45 @@ function buildField(tex, opts = {}) {
   const origin = new THREE.Vector3(440, 0, 0);
   const group = new THREE.Group(); group.name = 'zone2'; group.position.copy(origin);
   const terrainH = (x, z) =>
-    1.6 * Math.sin(x * 0.045 + 0.4) * Math.cos(z * 0.04 + 0.2)
-    + 0.9 * Math.sin((x + z) * 0.026)
-    + 0.35 * Math.sin(x * 0.12 + 1.0) * Math.sin(z * 0.1);
+    1.25 * Math.sin(x * 0.036 + 0.4) * Math.cos(z * 0.032 + 0.2)
+    + 0.80 * Math.sin((x + z) * 0.022 + 1.1)
+    + 0.42 * Math.sin((x - z) * 0.047 + 0.6) * Math.cos(z * 0.040 + 0.3)
+    + 0.20 * Math.sin(x * 0.088 + 2.1) * Math.sin(z * 0.079 + 0.9)
+    + 0.08 * Math.sin(x * 0.19 + 0.5) * Math.cos(z * 0.17 + 1.7);
   const groundY = (x, z) => terrainH(x, z);
 
   const fogColor = new THREE.Color(0xefc9de);
   const fogDensity = 0.0044;
 
-  /* ---- terrain ---- */
+  /* ---- terrain (smoother rolling hills, 128×128 grid) + photoreal grass / moss ground ---- */
   {
-    const geo = new THREE.PlaneGeometry(260, 260, 96, 96);
+    const geo = new THREE.PlaneGeometry(260, 260, 128, 128);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       pos.setY(i, terrainH(pos.getX(i), pos.getZ(i)) - 0.012);
     }
     geo.computeVertexNormals();
-    scaleUV(geo, 260 / 5.2, 260 / 5.2);
+    scaleUV(geo, 260 / 3.0, 260 / 3.0);
     const mat = new THREE.MeshStandardMaterial({
-      map: tex.grass.map, normalMap: tex.grass.normal, normalScale: new THREE.Vector2(1.0, 1.0),
-      roughness: 1.0, metalness: 0.0, envMapIntensity: 0.06,
+      map: tex.grass.map, color: 0xf0f4e6,
+      normalMap: tex.grass.normal, normalScale: new THREE.Vector2(1.10, 1.10),
+      roughnessMap: tex.grass.rough, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.05,
+    });
+    /* world-space macro breakup + moss/dry-patch blending + slope shading (photo tile repetition destroyer) */
+    addMacroFX(mat, {
+      tag: 'field-ground', origin: [440, 0], height: 0,
+      freq: 0.055, macro: 0.95, dampFreq: 0.028, damp: 0.55, roughVar: 0.22,
+      tintA: [0.86, 0.96, 0.86], tintB: [1.07, 1.02, 0.86],
+      custom: `
+        float slope = clamp(1.0 - mwN.y, 0.0, 1.0);
+        diffuseColor.rgb *= mix(1.0, 0.78, smoothstep(0.02, 0.22, slope));
+        float moss = smoothstep(0.46, 0.72, mwFbm(mp.xz * 0.042 + vec2(31.0, 7.0)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.70, 0.94, 0.68), moss * 0.55);
+        float dry = smoothstep(0.50, 0.78, mwFbm(mp.xz * 0.062 + vec2(5.0, 19.0)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.05, 0.85), dry * 0.38);
+        roughnessFactor = clamp(roughnessFactor + moss * 0.06 - dry * 0.10, 0.35, 1.0);
+      `,
     });
     const ground = new THREE.Mesh(geo, mat); ground.receiveShadow = true; group.add(ground);
   }
@@ -1362,8 +1657,19 @@ function buildField(tex, opts = {}) {
 
   /* ---- liminal arch gates: an avenue receding toward the white door, plus side & distant ones ---- */
   const archMat = new THREE.MeshStandardMaterial({
-    map: tex.marble.map, normalMap: tex.marble.normal, normalScale: new THREE.Vector2(0.85, 0.85),
-    roughness: 0.62, metalness: 0.0, color: 0xfffcf6, emissive: 0x4a4450, emissiveIntensity: 0.05, envMapIntensity: 0.18,
+    map: tex.marble.map, color: 0xf8f1e4,
+    normalMap: tex.marble.normal, normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: tex.marble.rough, roughness: 1.0, metalness: 0.0,
+    emissive: 0x4a4450, emissiveIntensity: 0.05, envMapIntensity: 0.18,
+  });
+  addMacroFX(archMat, {
+    tag: 'field-marble', origin: [440, 0], height: 0,
+    freq: 0.42, macro: 0.88, dampFreq: 0.26, damp: 0.72, roughVar: 0.22,
+    tintA: [0.91, 0.94, 0.98], tintB: [1.05, 1.01, 0.93],
+    custom: `
+      float streak = mwFbm(vec2(mp.x * 1.6 + mp.z * 1.2, mp.y * 0.24));
+      diffuseColor.rgb *= 0.91 + 0.18 * streak;
+    `,
   });
   {
     const gateGeo = makeArchGeometry(2.5, 5.6, 1.55, 4.3, 0.72);
@@ -1393,6 +1699,13 @@ function buildField(tex, opts = {}) {
       { x: -46, z: -46, s: 2.5, rotY: 0.5 },
       { x: 46, z: 6, s: 1.9, rotY: -1.3 },
     ];
+    /* 3D masonry detail: stepped plinths, impost capitals, keystone, convex arch trim (instanced) */
+    const marbleTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xe7dcc4, roughness: 0.56, metalness: 0.0, envMapIntensity: 0.22,
+      emissive: 0x4a4450, emissiveIntensity: 0.04,
+    });
+    const trimGeo = new THREE.TorusGeometry(1.61, 0.080, 8, 30, Math.PI);
+    const dPl1 = [], dPl2 = [], dImp = [], dKey = [], dTrim = [];
     for (const sp of specs) {
       const m = new THREE.Mesh(gateGeo, archMat);
       const yl = terrainH(-2.5 * sp.s, sp.z), yr = terrainH(2.5 * sp.s, sp.z);
@@ -1400,10 +1713,27 @@ function buildField(tex, opts = {}) {
       m.scale.setScalar(sp.s);
       m.rotation.y = sp.rotY;
       if (sp.tiltZ) m.rotation.z = sp.tiltZ;
-      if (Math.abs(sp.x) < 34 && sp.z > -44 && sp.z < 28) { m.castShadow = true; m.receiveShadow = true; }
+      const near = Math.abs(sp.x) < 34 && sp.z > -44 && sp.z < 28;
+      if (near) { m.castShadow = true; m.receiveShadow = true; }
       group.add(m);
+      if (near) {
+        const baseM = new THREE.Matrix4().compose(
+          new THREE.Vector3(sp.x, m.position.y, sp.z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, sp.rotY, sp.tiltZ || 0)),
+          new THREE.Vector3(sp.s, sp.s, sp.s));
+        const put = (arr, lx, ly, lz, sx, sy, sz) => arr.push(baseM.clone().multiply(composeM(lx, ly, lz, 0, 0, 0, sx, sy, sz)));
+        for (const sd of [-1, 1]) {
+          put(dPl1, sd * 2.025, 0.03, 0, 1.18, 0.26, 0.98);
+          put(dPl2, sd * 2.025, 0.31, 0, 1.08, 0.30, 0.88);
+          put(dImp, sd * 2.025, 2.64, 0, 1.02, 0.24, 0.90);
+          put(dImp, sd * 2.025, 2.81, 0, 1.08, 0.10, 0.94);
+        }
+        put(dKey, 0, 5.22, 0, 0.44, 0.66, 0.82);
+        dTrim.push(baseM.clone().multiply(composeM(0, 2.75, 0.345, 0, Math.PI / 2, 0, 1, 1, 1)));
+        dTrim.push(baseM.clone().multiply(composeM(0, 2.75, -0.345, 0, Math.PI / 2, 0, 1, 1, 1)));
+      }
       // soft ground shadow decal beneath each near gate
-      if (Math.abs(sp.x) < 30 && sp.z > -40 && sp.z < 25) {
+      if (near) {
         const sh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex.shadow, transparent: true, opacity: 0.22, depthWrite: false }));
         sh.rotation.x = -Math.PI / 2;
         sh.scale.set(6.5 * sp.s, 2.4 * sp.s, 1);
@@ -1412,6 +1742,8 @@ function buildField(tex, opts = {}) {
         group.add(sh);
       }
     }
+    addInstanced(group, UNIT_BOX, marbleTrimMat, [...dPl1, ...dPl2, ...dImp, ...dKey], { cast: true, receive: true });
+    addInstanced(group, trimGeo, marbleTrimMat, dTrim, { cast: true, receive: true });
   }
 
   /* ---- lone window walls: white plaster structures with glowing sky panes ---- */
@@ -1688,16 +2020,18 @@ function buildField(tex, opts = {}) {
 
 /* ====================================================================== */
 export function buildAllZones(renderer, opts = {}) {
+  const photo = opts.photo || null;
   const tex = {
-    wallpaper: createWallpaperSet(),
-    carpet: createCarpetSet(),
-    ceiling: createCeilingSet(),
-    poolWall: createPoolWallSet(),
-    poolFloor: createPoolFloorSet(),
+    /* AI photoreal PBR sets (loaded locally by THREE.TextureLoader) — procedural fallbacks if unavailable */
+    wallpaper: photo?.wallpaper || createWallpaperSet(),
+    carpet: photo?.carpet || createCarpetSet(),
+    ceiling: photo?.ceiling || createCeilingSet(),
+    poolWall: photo?.poolWall || createPoolWallSet(),
+    poolFloor: photo?.poolFloor || createPoolFloorSet(),
     poolCeil: createPoolCeilingSet(),
     poolCol: createPoolColumnSet(),
     caustic: createCausticTexture(),
-    grass: createGrassSet(),
+    grass: photo?.grass || createGrassSet(),
     cloud: createCloudTexture(),
     iris: createIrisTexture(),
     clock: createClockTexture(),
@@ -1709,13 +2043,20 @@ export function buildAllZones(renderer, opts = {}) {
     window: createWindowTexture(),
     skyHole: createSkyHoleTexture(),
     skyGradient: createSkyGradientTexture(),
-    marble: createMarbleSet(),
+    marble: photo?.marble || createMarbleSet(),
     flower: createFlowerTexture(),
     shadow: createShadowTexture(),
     wetBand: createWetBandTexture(),
     lampGlow: createLampGlowTexture(),
     foam: createFoamTexture(),
     foamRing: createFoamRingTexture(),
+    /* architectural detail props */
+    outletPlate: createOutletPlateTexture(),
+    switchPlate: createSwitchPlateTexture(),
+    ventGrille: createVentGrilleTexture(),
+    grate: createGrateTexture(),
+    roundVent: createRoundVentTexture(),
+    lensDiffuser: createLensDiffuserTexture(),
   };
   tex.silhouette = createSilhouetteTexture();
   tex.sunPatch = createSunPatchTexture();

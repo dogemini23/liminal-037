@@ -1,6 +1,7 @@
 /* main.js — DOM / HUD / input wiring for LIMINAL : 037 */
 import { DreamEngine } from './engine.js';
 import { DreamAudio } from './audio.js';
+import { loadPhotoTextures } from './textures.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -146,11 +147,6 @@ const callbacks = {
 };
 
 /* ================================================================ boot */
-audio = new DreamAudio();
-engine = new DreamEngine(els.canvas, callbacks);
-engine.audio = audio;
-audio.zoneWant = 1;
-
 function enter(zoneIdx) {
   audio.init();
   audio.uiClick();
@@ -261,7 +257,8 @@ els.btnInteract.addEventListener('click', () => { audio.init(); engine.interact(
 
 /* ---- test / debug hooks ---- */
 window.__dream = {
-  engine, audio,
+  get engine() { return engine; },
+  get audio() { return audio; },
   getState: () => engine.getState(),
   getHud: () => engine.getHud(),
   start: (z = 0) => enter(z),
@@ -289,16 +286,33 @@ window.__dream = {
   getAudioState: () => ({ hasCtx: !!audio.ctx, state: audio.ctx ? audio.ctx.state : 'none', muted: audio.muted, zone: audio.zone, tension: audio.tension }),
 };
 
-/* ---- optional URL auto-start (?play=0|1|2) ---- */
-if (params.get('play') !== null) {
-  const zi = clamp(parseInt(params.get('play'), 10) || 0, 0, 2);
-  engine.start(zi);
-  if (params.get('hud') === '0') document.body.classList.add('no-hud');
-  if (params.get('x') != null && params.get('z') != null) {
-    engine.teleport(parseFloat(params.get('x')), parseFloat(params.get('z')),
-      params.get('yaw') != null ? parseFloat(params.get('yaw')) : 0,
-      params.get('pitch') != null ? parseFloat(params.get('pitch')) : 0);
+/* ---- async boot: load the local photoreal PBR texture sets (THREE.TextureLoader) first,
+ *      then construct the engine and start the render loop ---- */
+(async function boot() {
+  let photo = null;
+  try {
+    const note = document.querySelector('.load-sub');
+    if (note) note.textContent = '실사 PBR 텍스처를 불러오는 중…';
+    photo = await loadPhotoTextures({ aniso: 8 });
+    if (note) note.textContent = '실사 텍스처로 복도를 구축하는 중…';
+  } catch (err) {
+    console.warn('photo textures unavailable — procedural fallback used:', err);
   }
-}
+  audio = new DreamAudio();
+  engine = new DreamEngine(els.canvas, callbacks, photo);
+  engine.audio = audio;
+  audio.zoneWant = 1;
 
-engine.startLoop();
+  /* ---- optional URL auto-start (?play=0|1|2) ---- */
+  if (params.get('play') !== null) {
+    const zi = clamp(parseInt(params.get('play'), 10) || 0, 0, 2);
+    engine.start(zi);
+    if (params.get('hud') === '0') document.body.classList.add('no-hud');
+    if (params.get('x') != null && params.get('z') != null) {
+      engine.teleport(parseFloat(params.get('x')), parseFloat(params.get('z')),
+        params.get('yaw') != null ? parseFloat(params.get('yaw')) : 0,
+        params.get('pitch') != null ? parseFloat(params.get('pitch')) : 0);
+    }
+  }
+  engine.startLoop();
+})();

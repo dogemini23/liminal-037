@@ -1,5 +1,6 @@
-/* textures.js — 100% procedural HTML5 Canvas textures (no external assets, no CDN)
- * Returns albedo textures plus matching bump / roughness maps for PBR-style surfaces. */
+/* textures.js — photoreal PBR texture sets (AI-generated, seamless, locally bundled under
+ * /assets/textures) + procedural HTML5 Canvas textures for props, FX and fallbacks.
+ * All assets are served from the same origin — zero external CDN requests. */
 import * as THREE from '../vendor/three.module.js';
 
 export const TAU = Math.PI * 2;
@@ -1159,5 +1160,167 @@ export function createPosterTexture(lines, bg = '#f3ecd8', fg = '#4a4232', accen
     g.fillText(lines[i], W / 2, y); y += i === 1 ? 40 : 30;
   }
   g.strokeStyle = 'rgba(80,70,50,0.35)'; g.lineWidth = 4; g.strokeRect(6, 6, W - 12, H - 12);
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* ============================================================ Photoreal AI photo PBR sets (local assets)
+ * 6 core surfaces + bonus meadow grass, each with: 1024 albedo (seamless JPEG), 512 tangent-space
+ * normal map and 256 roughness map, generated from real photographic AI images (images CLI) and
+ * post-processed (grid-aligned / half-offset variance-preserving cross-blend) in tools/build_liminal_textures.py. */
+export const PHOTO_TEXTURES = [
+  ['wallpaper', 'wallpaper'],   // aged damp vintage yellow-beige damask wallpaper
+  ['carpet', 'carpet'],         // worn mustard-brown low-pile loop office carpet
+  ['ceiling', 'ceiling'],       // yellowed mineral-fiber acoustic tile (4x4 photo tiles)
+  ['pool_wall', 'poolWall'],    // pale aqua mosaic ceramic 10x10 tiles
+  ['pool_floor', 'poolFloor'],  // pale cyan mosaic 20x20 tiles
+  ['marble', 'marble'],         // travertine limestone
+  ['grass', 'grass'],           // clover / moss / grass meadow (Zone 2 ground)
+];
+
+function loadOneTexture(loader, file, srgb, aniso) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(`../assets/textures/${file}`, import.meta.url).href;
+    loader.load(url, (t) => {
+      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = aniso;
+      t.generateMipmaps = true;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      t.needsUpdate = true;
+      resolve(t);
+    }, undefined, () => reject(new Error(`texture load failed: ${url}`)));
+  });
+}
+
+/** Loads every photoreal PBR set (albedo + normal + roughness) via THREE.TextureLoader.
+ *  Returns { wallpaper:{map,normal,rough}, poolWall:{...}, ... } */
+export async function loadPhotoTextures({ aniso = 8 } = {}) {
+  const loader = new THREE.TextureLoader();
+  const sets = {};
+  await Promise.all(PHOTO_TEXTURES.map(async ([base, key]) => {
+    const [map, normal, rough] = await Promise.all([
+      loadOneTexture(loader, `${base}.jpg`, true, aniso),
+      loadOneTexture(loader, `${base}_normal.jpg`, false, aniso),
+      loadOneTexture(loader, `${base}_rough.jpg`, false, Math.max(2, Math.min(aniso, 4))),
+    ]);
+    sets[key] = { map, normal, rough };
+  }));
+  return sets;
+}
+
+/* ============================================================ Architectural detail props (canvas, tiny) */
+
+export function createOutletPlateTexture() {
+  /* US duplex outlet, ivory plastic — 128x160 */
+  const W = 128, H = 160, c = canvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#d9d2b8'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#cfc7a8'; g.fillRect(8, 8, W - 16, H - 16);
+  g.strokeStyle = 'rgba(70,60,36,0.55)'; g.lineWidth = 4; g.strokeRect(8, 8, W - 16, H - 16);
+  g.fillStyle = '#c8bf9f'; g.beginPath(); g.roundRect(30, 28, 68, 46, 8); g.fill();
+  g.beginPath(); g.roundRect(30, 86, 68, 46, 8); g.fill();
+  g.fillStyle = '#2a2418';
+  for (const oy of [0, 58]) {
+    g.fillRect(48, 38 + oy, 6, 18); g.fillRect(72, 38 + oy, 6, 18);
+    g.beginPath(); g.arc(64, 64 + oy, 5, 0, TAU); g.fill();
+  }
+  g.fillStyle = 'rgba(255,250,220,0.35)'; g.beginPath(); g.arc(64, 74, 5, 0, TAU); g.fill();
+  // grime & yellowing
+  for (let i = 0; i < 160; i++) {
+    g.fillStyle = Math.random() > 0.5 ? 'rgba(90,76,40,0.10)' : 'rgba(255,246,210,0.10)';
+    g.fillRect(Math.random() * W, Math.random() * H, 2, 2);
+  }
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+export function createSwitchPlateTexture() {
+  /* single toggle light switch, aged ivory — 128x160 */
+  const W = 128, H = 160, c = canvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#d8d1b6'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#cec6a7'; g.fillRect(8, 8, W - 16, H - 16);
+  g.strokeStyle = 'rgba(70,60,36,0.55)'; g.lineWidth = 4; g.strokeRect(8, 8, W - 16, H - 16);
+  g.fillStyle = '#b8b093'; g.fillRect(52, 34, 24, 92);
+  g.fillStyle = '#a39b7e'; g.fillRect(56, 40, 16, 40);
+  g.fillStyle = '#e2dcc4'; g.fillRect(58, 44, 12, 14);
+  g.fillStyle = 'rgba(40,32,16,0.55)'; g.fillRect(54, 86, 20, 4); g.fillRect(54, 120, 20, 4);
+  for (const [sx, sy] of [[64, 26], [64, 134], [26, 80], [102, 80]]) {
+    g.fillStyle = '#8d8468'; g.beginPath(); g.arc(sx, sy, 3.2, 0, TAU); g.fill();
+  }
+  for (let i = 0; i < 120; i++) {
+    g.fillStyle = Math.random() > 0.5 ? 'rgba(90,76,40,0.10)' : 'rgba(255,246,210,0.10)';
+    g.fillRect(Math.random() * W, Math.random() * H, 2, 2);
+  }
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+export function createVentGrilleTexture() {
+  /* steel return-air vent louver — 256x128 */
+  const W = 256, H = 128, c = canvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#a9a48e'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#1a1a15'; g.fillRect(10, 10, W - 20, H - 20);
+  for (let i = 0; i < 9; i++) {
+    const y = 14 + i * 12;
+    g.fillStyle = '#8d8873'; g.fillRect(12, y, W - 24, 7);
+    g.fillStyle = 'rgba(240,236,210,0.35)'; g.fillRect(12, y, W - 24, 2);
+    g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, y + 7, W - 24, 4);
+  }
+  g.strokeStyle = '#6f6a58'; g.lineWidth = 8; g.strokeRect(4, 4, W - 8, H - 8);
+  for (let i = 0; i < 80; i++) {
+    g.fillStyle = Math.random() > 0.5 ? 'rgba(96,62,26,0.25)' : 'rgba(200,196,170,0.14)';
+    g.fillRect(Math.random() * W, Math.random() * H, 3 + Math.random() * 6, 2);
+  }
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+export function createGrateTexture() {
+  /* stainless overflow drain grate strip — tiles along X */
+  const W = 128, H = 32, c = canvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#b8c4c2'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle = '#1d2626'; g.fillRect(i * 16 + 5, 7, 7, H - 14);
+    g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(i * 16 + 2, 4, 2, H - 8);
+  }
+  g.fillStyle = 'rgba(30,36,36,0.7)'; g.fillRect(0, 0, W, 4); g.fillRect(0, H - 4, W, 4);
+  const t = toTex(c, { repeat: true, aniso: 8 });
+  return t;
+}
+
+export function createRoundVentTexture() {
+  /* circular tile-wall exhaust louver — 256x256 RGBA with transparent outside */
+  const S = 256, c = canvas(S, S), g = c.getContext('2d');
+  g.clearRect(0, 0, S, S);
+  const cx = S / 2, cy = S / 2;
+  g.fillStyle = '#8fa9a8'; g.beginPath(); g.arc(cx, cy, 118, 0, TAU); g.fill();
+  g.fillStyle = '#2b3838'; g.beginPath(); g.arc(cx, cy, 98, 0, TAU); g.fill();
+  for (let i = -4; i <= 4; i++) {
+    const y = cy + i * 18;
+    const hw = Math.sqrt(Math.max(0, 98 * 98 - (y - cy) * (y - cy)));
+    g.fillStyle = '#93aaa9'; g.fillRect(cx - hw + 4, y - 5, hw * 2 - 8, 8);
+    g.fillStyle = 'rgba(240,250,248,0.4)'; g.fillRect(cx - hw + 4, y - 5, hw * 2 - 8, 2);
+    g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(cx - hw + 4, y + 3, hw * 2 - 8, 4);
+  }
+  g.strokeStyle = '#c3d6d3'; g.lineWidth = 10; g.beginPath(); g.arc(cx, cy, 108, 0, TAU); g.stroke();
+  g.strokeStyle = 'rgba(30,44,44,0.7)'; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, 101, 0, TAU); g.stroke();
+  for (let k = 0; k < 8; k++) {
+    const a = k * TAU / 8;
+    g.fillStyle = '#6f8584'; g.beginPath(); g.arc(cx + Math.cos(a) * 108, cy + Math.sin(a) * 108, 4.5, 0, TAU); g.fill();
+  }
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+export function createLensDiffuserTexture() {
+  /* prismatic fluorescent troffer diffuser lens — subtle egg-crate lines */
+  const S = 256, c = canvas(S, S), g = c.getContext('2d');
+  g.fillStyle = '#fffbe8'; g.fillRect(0, 0, S, S);
+  g.fillStyle = 'rgba(140,128,86,0.22)';
+  for (let i = 1; i < 8; i++) g.fillRect(Math.round(i * S / 8) - 1, 0, 2, S);
+  for (let j = 1; j < 4; j++) g.fillRect(0, Math.round(j * S / 4) - 1, S, 2);
+  g.fillStyle = 'rgba(255,255,255,0.5)';
+  for (let i = 0; i < 8; i++) g.fillRect(Math.round(i * S / 8) + 1, 0, 3, S);
+  // slight dust shading toward the edges
+  const gr = g.createLinearGradient(0, 0, 0, S);
+  gr.addColorStop(0, 'rgba(120,104,60,0.25)'); gr.addColorStop(0.12, 'rgba(120,104,60,0)');
+  gr.addColorStop(0.88, 'rgba(120,104,60,0)'); gr.addColorStop(1, 'rgba(120,104,60,0.25)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
   return toTex(c, { repeat: false, aniso: 4 });
 }

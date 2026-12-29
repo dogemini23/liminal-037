@@ -69,9 +69,10 @@ void main() {
 `;
 
 export class DreamEngine {
-  constructor(canvas, cbs = {}) {
+  constructor(canvas, cbs = {}, photo = null) {
     this.canvas = canvas;
     this.cbs = cbs;
+    this.photo = photo;
     this.audio = null;
     this.keys = new Set();
     this.joy = { x: 0, y: 0, active: false };
@@ -134,7 +135,7 @@ export class DreamEngine {
     this.camera.add(this.flashHaze);
 
     /* ---- zones (also builds per-zone procedural HDR IBL via PMREM) ---- */
-    const built = buildAllZones(renderer, { soft: this.soft });
+    const built = buildAllZones(renderer, { soft: this.soft, photo: this.photo });
     this.zones = built.zones;
     this.tex = built.tex;
     this.flashHaze.material.map = this.tex.glow;
