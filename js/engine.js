@@ -4,6 +4,14 @@ import { buildAllZones, circleHits, segmentBlocked } from './zones.js';
 import { PostFX } from './post.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+/* scratch objects for the planar-water reflection pass (no per-frame allocations) */
+const _camPos = new THREE.Vector3();
+const _look = new THREE.Vector3();
+const _target = new THREE.Vector3();
+const _rot = new THREE.Matrix4();
+const _up = new THREE.Vector3();
+const _bufSize = new THREE.Vector2();
+
 const PLAY_FOV = 68, TITLE_FOV = 58;
 
 /* ---- The Observer: shader silhouette with animated noise edges & glitch (no rectangular panel) ---- */
@@ -103,6 +111,11 @@ export class DreamEngine {
      * per-pixel passes (IBL cube sampling, shadow mapping, additive light-fill particles).
      * ?q=high forces the full quality path even on software (used for preview capture). */
     this.soft = this.post.software && !forceFull;
+    /* planar water reflections render at full quality (real GPU or ?q=high); skipped on the plain software path for speed.
+     * `&refl=0` forces them off (diagnostics / very slow software captures). */
+    this.reflections = !this.soft && new URLSearchParams(location.search).get('refl') !== '0';
+    /* v6 — soft natural shadows: high-res shadow maps + wide filtered penumbra (PCF + radius) on full-quality paths */
+    renderer.shadowMap.type = (this.soft || this.lowPower) ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     if (this.soft) {
       /* software rasteriser is fill-rate bound: render the 3D scene at a lower internal resolution
        * (the HDR post pipeline still composites to the full canvas) so the game stays playable */
@@ -135,18 +148,29 @@ export class DreamEngine {
     this.camera.add(this.flashHaze);
 
     /* ---- zones (also builds per-zone procedural HDR IBL via PMREM) ---- */
-    const built = buildAllZones(renderer, { soft: this.soft, photo: this.photo });
+    const built = buildAllZones(renderer, { soft: this.soft, photo: this.photo, reflect: this.reflections });
     this.zones = built.zones;
     this.tex = built.tex;
     this.flashHaze.material.map = this.tex.glow;
     this.flashHaze.material.needsUpdate = true;
-    /* keep shadow maps light on software / mobile renderers */
-    const shSize = (this.lowPower || this.soft) ? 512 : 1024;
+    /* global clipping plane (kept at +1e6 = clip nothing; during the mirror pass it becomes the water plane) */
+    this._clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e6);
+    if (this.reflections) renderer.clippingPlanes = [this._clipPlane];
+    /* keep shadow maps light on software / mobile renderers; sharper, higher-res maps on full quality */
+    const shSize = (this.lowPower || this.soft) ? 1024 : 2048;
     for (const z of this.zones) {
-      if (z.sun && z.sun.shadow) z.sun.shadow.mapSize.set(shSize, shSize);
+      if (z.sun && z.sun.shadow) {
+        z.sun.shadow.mapSize.set(shSize, shSize);
+        if (!this.soft && !this.lowPower) {
+          z.sun.shadow.radius = z.id === 2 ? 3.2 : 2.6;
+          z.sun.shadow.bias *= 0.65;
+          z.sun.shadow.normalBias *= 0.8;
+        }
+      }
       z.group.visible = false;
       this.scene.add(z.group);
     }
+    this.setReflectionSize();
 
     /* ---- pooled ceiling point lights (zone 0) ---- */
     this.poolLights = [];
@@ -211,6 +235,54 @@ export class DreamEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
     this.post.setSize(w, h, this.dpr);
+    this.setReflectionSize();
+  }
+
+  /* half-resolution planar reflection target, matched to the current drawing buffer */
+  setReflectionSize() {
+    const z = this.zones && this.zones[1];
+    if (!z || !z.reflection) return;
+    this.renderer.getDrawingBufferSize(_bufSize);
+    z.reflection.rt.setSize(Math.max(64, Math.floor(_bufSize.x * 0.5)), Math.max(64, Math.floor(_bufSize.y * 0.5)));
+  }
+
+  /* planar mirror pass for the pool water: mirror camera below the water line (y = planeY), clip everything
+   * under the surface, render the hall into the half-res HDR target that the water shader projects & distorts */
+  renderReflection() {
+    const z = this.activeZone;
+    const rf = z && z.reflection;
+    if (!rf || !this.reflections) return;
+    const cam = this.camera, rcam = rf.virtualCamera, r = this.renderer;
+    const planeY = rf.planeY;
+    cam.updateMatrixWorld();
+    _camPos.setFromMatrixPosition(cam.matrixWorld);
+    if (_camPos.y <= planeY + 0.02) return;       // camera at/below the surface: no reflection
+    _rot.extractRotation(cam.matrixWorld);
+    /* mirrored eye + mirrored look point + mirrored up vector (handedness stays valid so culling is correct) */
+    rcam.position.set(_camPos.x, 2 * planeY - _camPos.y, _camPos.z);
+    _look.set(0, 0, -1).applyMatrix4(_rot).add(_camPos);
+    _target.set(_look.x, 2 * planeY - _look.y, _look.z);
+    _up.set(0, 1, 0).applyMatrix4(_rot);
+    _up.y = -_up.y;
+    rcam.up.copy(_up);
+    rcam.lookAt(_target);
+    rcam.near = cam.near; rcam.far = cam.far;
+    rcam.updateMatrixWorld();
+    rcam.projectionMatrix.copy(cam.projectionMatrix);
+    rcam.projectionMatrixInverse.copy(cam.projectionMatrixInverse);
+    /* clip-space projection matrix used by the water shader to read the mirror texture */
+    rf.textureMatrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+    rf.textureMatrix.multiply(rcam.projectionMatrix);
+    rf.textureMatrix.multiply(rcam.matrixWorldInverse);
+    /* clip everything below the water plane; hide the water surface itself from its own mirror view */
+    this._clipPlane.constant = -(planeY - 0.015);
+    rf.mesh.visible = false;
+    r.setRenderTarget(rf.rt);
+    r.clear();
+    r.render(this.scene, rcam);
+    r.setRenderTarget(null);
+    rf.mesh.visible = true;
+    this._clipPlane.constant = 1e6;
   }
 
   /* ================================================================ modes */
@@ -256,6 +328,8 @@ export class DreamEngine {
     /* swap the zone's procedural HDR environment map (IBL reflections on wet tile / marble / water) */
     this.scene.environment = (this.soft ? null : z.envMap) || null;
     this.activeZone = z;
+    /* software path: skip the micro lens-diffusion taps (4 extra full-screen samples) to protect test fps */
+    this._softGrade = this.soft ? { ...z.grade, soft: 0 } : null;
     this.poolLights.forEach((l) => { l.visible = false; });
     if (!silent) this.cbs.onZoneChange?.(idx);
   }
@@ -655,8 +729,8 @@ export class DreamEngine {
       s.bobAmp += (0 - s.bobAmp) * Math.min(1, dt * 6);
     }
 
-    /* ---- flashlight ---- */
-    const targetI = s.flashlight ? 60 : 0;
+    /* ---- flashlight (v6: gentler camcorder fill in the lobby so the fluorescent ceiling lamps do the lighting, like the target photo) ---- */
+    const targetI = s.flashlight ? (z.id === 0 ? 30 : 60) : 0;
     this.flash.intensity += (targetI - this.flash.intensity) * Math.min(1, dt * 9);
     if (this.flashHaze) {
       const fl = clamp(this.flash.intensity / 60, 0, 1);
@@ -844,8 +918,9 @@ export class DreamEngine {
     om.uFogColor.value.set(z.fog.color);
     om.uFogDensity.value = z.fog.density;
 
+    this.renderReflection();
     this.post.render(this.scene, this.camera, {
-      time: t, exposure: z.exposure, tension, glitch, grade: z.grade,
+      time: t, exposure: z.exposure, tension, glitch, grade: this.soft ? this._softGrade : z.grade,
     });
   }
 

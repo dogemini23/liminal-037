@@ -89,6 +89,8 @@ uniform vec3 uHighTint;
 uniform float uAA;
 uniform float uToe;
 uniform float uHiDesat;
+uniform float uSoft;
+uniform float uRoll;
 varying vec2 vUv;
 
 float hash12(vec2 p) {
@@ -165,6 +167,18 @@ void main() {
     col.b = mix(col.b, texture2D(tScene, uvd - dir * caAmt * 2.4 - vec2(bandJitter * 4.0, 0.0)).b, smear);
   }
 
+  /* ---- micro lens diffusion: a whisper of 35mm optical softness that melts razor-polygon edges
+   * without blurring detail (kept <= 0.05 so edges stay crisp & photographic, only stair-steps soften) ---- */
+  if (uSoft > 0.001) {
+    vec2 sp = 0.85 / uRes;
+    vec3 sA = texture2D(tScene, uvd + vec2(sp.x, sp.y)).rgb;
+    vec3 sB = texture2D(tScene, uvd + vec2(-sp.x, sp.y)).rgb;
+    vec3 sC = texture2D(tScene, uvd + vec2(sp.x, -sp.y)).rgb;
+    vec3 sD = texture2D(tScene, uvd + vec2(-sp.x, -sp.y)).rgb;
+    vec3 sAvg = (col * 1.0 + (sA + sB + sC + sD) * 0.5) / 3.0;
+    col = mix(col, sAvg, uSoft);
+  }
+
   /* ---- two-scale soft bloom ---- */
   vec3 bloom = texture2D(tBloomA, uvd).rgb * 0.56 + texture2D(tBloomB, uvd).rgb * 0.44;
   col += bloom * uBloom;
@@ -177,6 +191,12 @@ void main() {
   float breath = 1.0 + (sin(uTime * 0.45) * 0.035 + sin(uTime * 1.30) * 0.012) * uBreath;
   col *= uExposure * breath;
   col = aces(col);
+  /* gentle film shoulder: highlights roll off smoothly toward paper white instead of clipping (35mm rolloff) */
+  if (uRoll > 0.01) {
+    vec3 rk = vec3(uRoll);
+    vec3 rolled = rk + (1.0 - rk) * (1.0 - exp(-(max(col - rk, 0.0)) / (1.0 - rk)));
+    col = mix(col, rolled, step(rk, col));
+  }
   vec3 srgb = mix(col * 12.92, 1.055 * pow(max(col, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
 
   /* ---- color grade: S-curve, contrast, saturation, lift/gain, split tone ---- */
@@ -196,9 +216,9 @@ void main() {
   /* ---- vignette ---- */
   float vig = smoothstep(0.30, 1.12, r2n);
   srgb *= 1.0 - uVignette * vig;
-  /* subtle dark corner falloff straight from the lens */
+  /* subtle corner falloff straight from the lens (scaled with the gentle vignette so corners never close to black) */
   float vig2 = smoothstep(0.72, 1.30, r2n);
-  srgb *= 1.0 - 0.35 * vig2 * vig2;
+  srgb *= 1.0 - 1.25 * uVignette * vig2 * vig2;
 
   /* ---- scanlines (pixel-periodic: 1 line per 2 device pixels, no moiré) ---- */
   float sln = 0.5 + 0.5 * sin(uv.y * uRes.y * 3.14159265);
@@ -208,15 +228,17 @@ void main() {
   float bandN = hash12(vec2(floor(uv.y * uRes.y * 0.5), floor(uTime * 30.0))) - 0.5;
   srgb += bandN * band * (0.03 + 0.22 * gl + 0.10 * uTension);
 
-  /* ---- film / tape grain: luminance-weighted — stronger in shadows, finer in highlights (Gemini ④) ---- */
+  /* ---- 35mm film / tape grain: luminance-weighted — present in shadows, fine in highlights, slight chroma breakup ---- */
   float g1 = hash12(uv * uRes + fract(uTime * 7.31) * vec2(113.7, 57.3));
   float g2 = hash12(uv * uRes + fract(uTime * 5.13) * vec2(41.3, 77.1) + 17.0);
+  float g3 = hash12(uv * uRes * 0.7 + fract(uTime * 4.37) * vec2(67.1, 129.3) + 5.0);
   float grainAmt = uGrain * (1.0 + uTension * 1.5 + gl * 2.0);
-  float grainW = mix(1.15, 0.32, smoothstep(0.05, 0.85, luma));
-  srgb += (g1 * 0.62 + g2 * 0.38 - 0.5) * grainAmt * grainW;
+  float grainW = mix(1.10, 0.30, smoothstep(0.05, 0.85, luma));
+  srgb += (g1 * 0.55 + g2 * 0.30 + g3 * 0.15 - 0.5) * grainAmt * grainW;
+  srgb += (vec3(g2, g3, g1) - 0.5) * grainAmt * grainW * 0.22;
 
   /* ---- subtle chroma noise in deep shadows ---- */
-  srgb += (hash12(uv * uRes * 1.3 + fract(uTime * 3.1) * 91.7) - 0.5) * 0.010 * (1.0 - luma);
+  srgb += (hash12(uv * uRes * 1.3 + fract(uTime * 3.1) * 91.7) - 0.5) * 0.008 * (1.0 - luma);
 
   gl_FragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
 }
@@ -230,6 +252,7 @@ export const DEFAULT_GRADE = {
   bloom: 0.7, threshold: 0.9, knee: 0.45,
   halation: 0.35, breath: 1.0, sCurve: 0.16,
   toe: 0.0, hiDesat: 0.0,
+  soft: 0.035, roll: 0.86,
 };
 
 export class PostFX {
@@ -293,6 +316,7 @@ export class PostFX {
         uShadowTint: { value: new THREE.Vector3(0, 0, 0) }, uHighTint: { value: new THREE.Vector3(0, 0, 0) },
         uAA: { value: msaa > 0 ? 0 : 1 },
         uToe: { value: 0.0 }, uHiDesat: { value: 0.0 },
+        uSoft: { value: 0.035 }, uRoll: { value: 0.86 },
       },
       vertexShader: FS_VERT, fragmentShader: COMPOSITE_FRAG,
       depthTest: false, depthWrite: false, toneMapped: false,
@@ -380,6 +404,8 @@ export class PostFX {
     u.uHighTint.value.set(ht[0], ht[1], ht[2]);
     u.uToe.value = grade.toe ?? 0.0;
     u.uHiDesat.value = grade.hiDesat ?? 0.0;
+    u.uSoft.value = grade.soft ?? 0.035;
+    u.uRoll.value = grade.roll ?? 0.86;
     this._pass(this.matComposite, null);
     // keep the renderer's last size-independent state predictable
     r.setRenderTarget(null);

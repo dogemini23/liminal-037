@@ -18,6 +18,7 @@ import {
   createLampGlowTexture, createFoamTexture, createFoamRingTexture,
   createOutletPlateTexture, createSwitchPlateTexture, createVentGrilleTexture,
   createGrateTexture, createRoundVentTexture, createLensDiffuserTexture,
+  createCardboardTexture, createGrimeStreakTexture, createSoilTexture,
 } from './textures.js';
 
 export const EYE = 1.62;
@@ -46,6 +47,30 @@ function addInstanced(group, geo, mat, mats, { cast = false, receive = true, ren
 }
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+/* chamfered/rounded box (extruded rounded rectangle) so 3D trims & columns catch a soft bevel highlight
+ * on every edge instead of reading as razor-sharp CG boxes. Centred on origin; dims exactly w×h×d. */
+function roundedBoxGeo(w, h, d, r = 0.04, seg = 2) {
+  const cr = Math.min(r, w * 0.42, h * 0.42, d * 0.42);
+  const sx = w - 2 * cr, sy = h - 2 * cr;
+  const hx = sx / 2 - cr, hy = sy / 2 - cr;
+  const sh = new THREE.Shape();
+  sh.moveTo(-hx, -sy / 2);
+  sh.lineTo(hx, -sy / 2);
+  sh.absarc(hx, -hy, cr, -Math.PI / 2, 0, false);
+  sh.lineTo(sx / 2, hy);
+  sh.absarc(hx, hy, cr, 0, Math.PI / 2, false);
+  sh.lineTo(-hx, sy / 2);
+  sh.absarc(-hx, hy, cr, Math.PI / 2, Math.PI, false);
+  sh.lineTo(-sx / 2, -hy);
+  sh.absarc(-hx, -hy, cr, Math.PI, Math.PI * 1.5, false);
+  const depth = d - 2 * cr;
+  const geo = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: true, bevelSegments: seg, steps: 1, bevelSize: cr, bevelThickness: cr, curveSegments: seg + 2 });
+  geo.translate(0, 0, -depth / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+/* unit chamfered box for instanced trims whose scale stays in the ~0.1..1.6 m range */
+const UNIT_BEVEL = roundedBoxGeo(1, 1, 1, 0.035, 2);
 function scaleUV(geo, su, sv) {
   const uv = geo.attributes.uv;
   if (!uv) return geo;
@@ -182,7 +207,7 @@ function makeExitDoor(tex, { w = 1.04, h = 2.1, frameColor = 0x6b5a33, emissive 
   const g = new THREE.Group();
   const frameMat = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.62, emissive, emissiveIntensity });
   const trimMat = new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.5, emissive, emissiveIntensity });
-  const doorMat = new THREE.MeshStandardMaterial({ map: tex.door, roughness: 0.62, emissive, emissiveIntensity: emissiveIntensity * 0.55 });
+  const doorMat = new THREE.MeshStandardMaterial({ map: tex.door.map, normalMap: tex.door.normal, normalScale: new THREE.Vector2(0.9, 0.9), roughness: 0.70, emissive, emissiveIntensity: emissiveIntensity * 0.55 });
   const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.11, h + 0.12, 0.14), frameMat);
   jambL.position.set(-(w / 2 + 0.055), (h + 0.12) / 2, 0);
   const jambR = jambL.clone(); jambR.position.x = w / 2 + 0.055;
@@ -321,23 +346,37 @@ function buildLobby(tex, opts = {}) {
   /* macro breakup + contact AO + bounced light (shaderfx.js, injected via onBeforeCompile) */
   addMacroFX(wallMat, {
     tag: 'lobby-wall', origin: [0, 0], height: H,
-    aoFloor: 0.72, aoFloorSpan: 0.95, aoCeil: 0.72, aoCeilSpan: 0.75,
-    cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.92, cornerStrength: 0.74, cornerFloorK: 0.0,
+    aoFloor: 0.86, aoFloorSpan: 1.05, aoCeil: 0.80, aoCeilSpan: 0.85,
+    cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.95, cornerStrength: 0.84, cornerFloorK: 0.0,
     freq: 0.36, macro: 0.95, tintA: [0.88, 0.93, 0.99], tintB: [1.06, 1.01, 0.90],
     damp: 0.95, dampFreq: 0.165, roughVar: 0.26,
     bounceColor: [1.0, 0.76, 0.34], bounce: 0.055, bounceSpan: 1.45,
   });
   addMacroFX(floorMat, {
     tag: 'lobby-floor', origin: [0, 0], height: 0,
-    cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.80, cornerStrength: 0.56, cornerFloorK: 1.0,
+    cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.82, cornerStrength: 0.70, cornerFloorK: 1.0,
     freq: 0.30, macro: 1.0, tintA: [0.88, 0.92, 0.94], tintB: [1.07, 1.00, 0.90],
     damp: 1.0, dampFreq: 0.14, roughVar: 0.34,
   });
   addMacroFX(ceilMat, {
     tag: 'lobby-ceil', origin: [0, 0], height: 0,
-    cornerCell: CELL, cornerOff: HALF, cornerSpan: 1.08, cornerStrength: 0.62, cornerFloorK: 1.0,
+    cornerCell: CELL, cornerOff: HALF, cornerSpan: 1.08, cornerStrength: 0.74, cornerFloorK: 1.0,
     freq: 0.28, macro: 0.85, tintA: [0.90, 0.93, 0.96], tintB: [1.03, 1.00, 0.92],
     damp: 0.58, dampFreq: 0.16, roughVar: 0.20,
+    /* v6 — per-tile ageing: a few acoustic tiles are yellower, some greyed/damp-stained with soft water rings */
+    custom: `
+      vec2 tc = floor(mp.xz / 0.55);
+      float th = mwHash(tc);
+      float th2 = mwHash(tc + 17.0);
+      diffuseColor.rgb *= 0.78;
+      diffuseColor.rgb *= 0.90 + 0.18 * th;
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.10, 1.00, 0.78), step(0.68, th2) * 0.55);
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.80, 0.84, 0.86), step(0.84, th) * 0.55);
+      vec2 tf = fract(mp.xz / 0.55) - 0.5;
+      float ring = smoothstep(0.44, 0.26, length(tf + (vec2(th, th2) - 0.5) * 0.28));
+      float stainAmt = step(0.74, fract(th * 7.3 + th2 * 3.1));
+      diffuseColor.rgb *= 1.0 - stainAmt * ring * 0.24;
+    `,
   });
 
   /* ---- floor & ceiling ---- */
@@ -452,14 +491,14 @@ function buildLobby(tex, opts = {}) {
   const panelMat = new THREE.MeshBasicMaterial({ map: tex.lensDiffuser, color: 0xffffff, toneMapped: false });
   const panelMesh = new THREE.InstancedMesh(panelGeo, panelMat, COLS * ROWS);
   panelMesh.frustumCulled = false;
-  const ON_COL = hdr(1.05, 1.02, 0.97); // v5 — pale warm-white fluorescent core, no lemon glow
+  const ON_COL = hdr(0.96, 0.93, 0.875); // v6 — pale warm-white fluorescent core, restrained so the bezel/tile texture stays readable
   const OFF_COL = hdr(0.10, 0.095, 0.07);
   const tmpM = new THREE.Matrix4();
   const panels = [];
   /* subtle light-spill plane under every troffer — v5: almost removed (target has a tight, non-blown halo) */
   const lampGlowGeo = new THREE.PlaneGeometry(2.05, 1.30); lampGlowGeo.rotateX(Math.PI / 2);
   const lampGlowMat = new THREE.MeshBasicMaterial({
-    map: tex.lampGlow, color: hdr(1.0, 0.95, 0.84), transparent: true, opacity: 0.05,
+    map: tex.lampGlow, color: hdr(1.0, 0.95, 0.84), transparent: true, opacity: 0.022,
     blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
   });
   const lampGlowMesh = new THREE.InstancedMesh(lampGlowGeo, lampGlowMat, COLS * ROWS);
@@ -485,7 +524,7 @@ function buildLobby(tex, opts = {}) {
 
   /* ---- wall fittings: outlet plates, light switches, return-air vents, surface conduit + clamps ---- */
   {
-    const outletMats = [], switchMats = [], ventMats = [], conduitMats = [], clampMats = [], jboxMats = [];
+    const outletMats = [], switchMats = [], ventMats = [], conduitMats = [], clampMats = [], jboxMats = [], ventStainMats = [];
     const drng = mulberry32(9137);
     const addDetailForSide = (seg, isH, side) => {
       const len = seg.len;
@@ -512,6 +551,8 @@ function buildLobby(tex, opts = {}) {
       if (len >= 3.4 && drng() < 0.52) {
         const p = alongPos(1.35 + drng() * (len - 2.7));
         ventMats.push(composeM(p.x + nx * 0.016, 2.55, p.z + nz * 0.016, 0, ry, 0, 1, 1, 1));
+        // dusty soot streak hanging beneath the louver (soft grime decal on the wallpaper)
+        ventStainMats.push(composeM(p.x + nx * 0.005, 2.055, p.z + nz * 0.005, 0, ry, 0, 0.78, 0.66, 1));
       }
       // surface-mounted conduit run near the ceiling with clamps + junction box
       if (len >= 2.8 && drng() < 0.42) {
@@ -541,17 +582,30 @@ function buildLobby(tex, opts = {}) {
     addInstanced(group, conduitGeo, new THREE.MeshStandardMaterial({ color: 0xa89d7c, roughness: 0.48, metalness: 0.3, envMapIntensity: 0.25 }), conduitMats);
     addInstanced(group, UNIT_BOX, new THREE.MeshStandardMaterial({ color: 0x8d8468, roughness: 0.5, metalness: 0.4 }), clampMats);
     addInstanced(group, UNIT_BOX, new THREE.MeshStandardMaterial({ color: 0x9b9276, roughness: 0.45, metalness: 0.35 }), jboxMats);
+    // soft dust/soot streaks under the vents (transparent decal, never a hard rectangle)
+    if (ventStainMats.length) {
+      const stainMat = new THREE.MeshBasicMaterial({ map: tex.grimeStreak, transparent: true, opacity: 0.82, depthWrite: false });
+      const stainMesh = addInstanced(group, new THREE.PlaneGeometry(1, 1), stainMat, ventStainMats, { cast: false, receive: false });
+      if (stainMesh) { stainMesh.renderOrder = 1; }
+    }
   }
 
-  /* ---- moody lighting: very low ambient (deep shadows) + pools of pale warm fluorescent light ---- */
-  const hemi = new THREE.HemisphereLight(0xbdb492, 0x12100a, 0.05); group.add(hemi);
-  const amb = new THREE.AmbientLight(0x5a5138, 0.018); group.add(amb);
+  /* ---- moody lighting: low ambient (deep but readable shadows) + pools of pale warm fluorescent light ---- */
+  const hemi = new THREE.HemisphereLight(0xbdb492, 0x3f3724, 0.24); group.add(hemi);
+  const amb = new THREE.AmbientLight(0x5a5138, 0.085); group.add(amb);
 
   /* ---- exit door on the north wall of cell (4,0) ---- */
   const doorZ = -HALF + WTH / 2 + 0.075;
   const doorGroup = makeExitDoor(tex, { frameColor: 0xa89b76 });
   doorGroup.position.set(0, 0, doorZ + 0.02);
   group.add(doorGroup);
+  /* soft contact AO halo on the wallpaper around the door casing (frame↔wall contact shadow) */
+  {
+    const ao = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 2.65), new THREE.MeshBasicMaterial({ map: tex.shadow, transparent: true, opacity: 0.50, depthWrite: false, color: 0x1a1408 }));
+    ao.position.set(0, 1.30, -HALF + WTH / 2 + 0.005);
+    ao.renderOrder = 1;
+    group.add(ao);
+  }
   // EXIT sign (HDR green → bloom)
   const signMat = new THREE.MeshBasicMaterial({ map: tex.exitSign, color: hdr(1.25, 1.25, 1.25), toneMapped: false });
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.82, 0.41), signMat);
@@ -577,12 +631,35 @@ function buildLobby(tex, opts = {}) {
     if (!cell) cell = all.find((cl) => cl.d >= 1 && cl.d <= 3) || { c: 5, r: 4 };
     const cx = cellX(cell.c), cz = cellZ(cell.r);
     const tg = new THREE.Group();
-    const table = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.56, 0.62), new THREE.MeshStandardMaterial({ color: 0x513c25, roughness: 0.8 }));
-    table.position.y = 0.28; tg.add(table);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.58, 0.52), new THREE.MeshStandardMaterial({ color: 0x24211d, roughness: 0.5 }));
-    body.position.y = 0.56 + 0.29; tg.add(body);
+    /* v6 — worn corrugated cardboard box (AI-style canvas texture, beveled edges, tape, stains) + contact AO on the carpet */
+    const cardMat = new THREE.MeshStandardMaterial({ map: tex.cardboard, roughness: 0.86, metalness: 0.0, envMapIntensity: 0.10 });
+    const table = new THREE.Mesh(roundedBoxGeo(0.95, 0.56, 0.62, 0.018, 2), cardMat);
+    table.position.y = 0.28; table.castShadow = true; table.receiveShadow = true; tg.add(table);
+    /* slightly askew box flaps on top of the box */
+    const flap1 = new THREE.Mesh(roundedBoxGeo(0.47, 0.030, 0.62, 0.008, 1), cardMat);
+    flap1.position.set(-0.235, 0.567, 0.0); flap1.rotation.z = 0.030; tg.add(flap1);
+    const flap2 = new THREE.Mesh(roundedBoxGeo(0.47, 0.030, 0.62, 0.008, 1), cardMat);
+    flap2.position.set(0.235, 0.567, 0.0); flap2.rotation.z = -0.045; tg.add(flap2);
+    /* contact AO under the box: tight dark core + wide soft penumbra so it sits on the carpet */
+    const aoCore = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex.shadow, transparent: true, opacity: 0.72, depthWrite: false, color: 0x120d05 }));
+    aoCore.rotation.x = -Math.PI / 2; aoCore.scale.set(1.28, 0.95, 1); aoCore.position.set(0, 0.013, 0); tg.add(aoCore);
+    const aoWide = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex.shadow, transparent: true, opacity: 0.38, depthWrite: false, color: 0x120d05 }));
+    aoWide.rotation.x = -Math.PI / 2; aoWide.scale.set(2.0, 1.5, 1); aoWide.position.set(0, 0.011, 0); tg.add(aoWide);
+    const body = new THREE.Mesh(roundedBoxGeo(0.76, 0.58, 0.52, 0.028, 2), new THREE.MeshStandardMaterial({ color: 0x2a2723, roughness: 0.46, metalness: 0.15, envMapIntensity: 0.35 }));
+    body.position.y = 0.56 + 0.29; body.castShadow = true; tg.add(body);
+    /* back vent slots & a dusty casing lip so the TV is not a clean CGI brick */
+    const ventMat = new THREE.MeshStandardMaterial({ color: 0x151412, roughness: 0.8 });
+    for (let vi = 0; vi < 6; vi++) {
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.012, 0.012), ventMat);
+      slot.position.set(0, 0.72 + vi * 0.022, -0.262); tg.add(slot);
+    }
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.42), new THREE.MeshBasicMaterial({ map: tvStatic.texture, color: hdr(0.72, 0.78, 0.84), toneMapped: false }));
     screen.position.set(0, 0.85, 0.262); tg.add(screen);
+    /* screen bezel recess frame (4 thin dark bars) */
+    const bezelMat = new THREE.MeshStandardMaterial({ color: 0x12110f, roughness: 0.5 });
+    for (const [bx, by, bw, bh] of [[0, 1.075, 0.62, 0.024], [0, 0.625, 0.62, 0.024], [-0.297, 0.85, 0.024, 0.47], [0.297, 0.85, 0.024, 0.47]]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, 0.020), bezelMat); bar.position.set(bx, by, 0.262); tg.add(bar);
+    }
     const tvGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex.glow, color: hdr(0.5, 0.8, 1.0), transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending, depthWrite: false }));
     tvGlow.scale.set(1.15, 0.92, 1); tvGlow.position.set(0, 0.85, 0.36); tg.add(tvGlow);
     const ant1 = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.5, 5), new THREE.MeshStandardMaterial({ color: 0x888070 }));
@@ -642,8 +719,8 @@ function buildLobby(tex, opts = {}) {
         const L = ctx.poolLights[i], p = sorted[i];
         if (!p) { L.visible = false; continue; }
         L.visible = true;
-        L.position.set(p.x, 2.42, p.z);
-        L.intensity = 12.5 * p.k;
+        L.position.set(p.x, 1.95, p.z);
+        L.intensity = 6.0 * p.k;
       }
     }
     // random fluorescent flicker event
@@ -674,15 +751,15 @@ function buildLobby(tex, opts = {}) {
     spawn: { x: cellX(START.c), z: cellZ(START.r), yaw: 0, pitch: 0 },
     fragments, door: { x: 0, z: -HALF + 0.95, r: 2.5, group: doorGroup, sign },
     observerSpots, observerY: 0.02, envMap: null,
-    fog: { color: 0x241d0f, density: 0.070, viewDist: 34 },
-    bg: 0x0d0b06, exposure: 0.84,
+    fog: { color: 0x5c5335, density: 0.056, viewDist: 34 },
+    bg: 0x2a2618, exposure: 1.08,
     grade: {
-      contrast: 1.15, sat: 0.80, gain: [1.03, 0.99, 0.845], lift: [-0.004, -0.004, 0.004],
-      shadowTint: [-0.018, 0.002, 0.018], highTint: [0.016, 0.010, 0.004],
-      barrel: 0.020, ca: 0.28, grain: 0.030, vignette: 0.52, scan: 0.006,
-      bloom: 0.14, threshold: 1.35, knee: 0.25,
-      halation: 0.05, breath: 0.4, sCurve: 0.12,
-      toe: 0.020, hiDesat: 0.18,
+      contrast: 1.02, sat: 0.95, gain: [1.04, 0.995, 0.80], lift: [0.045, 0.040, 0.022],
+      shadowTint: [0.002, 0.004, 0.010], highTint: [0.008, 0.006, 0.003],
+      barrel: 0.020, ca: 0.22, grain: 0.030, vignette: 0.08, scan: 0.005,
+      bloom: 0.040, threshold: 1.65, knee: 0.25,
+      halation: 0.006, breath: 0.35, sCurve: 0.10,
+      toe: 0.0, hiDesat: 0.16, soft: 0.035, roll: 0.75,
     },
     update,
     debug: { picks, dist, N, S, E, W, HALF, CELL },
@@ -702,8 +779,10 @@ float waveH(vec2 p, float t){
 `;
 const WATER_VERT = `
 uniform float uTime;
+uniform mat4 uReflectMatrix;
 varying vec3 vWorld;
 varying vec3 vPos;
+varying vec4 vReflUv;
 ${WATER_COMMON}
 void main(){
   vec3 p = position;
@@ -711,6 +790,7 @@ void main(){
   vPos = p;
   vec4 wp = modelMatrix * vec4(p, 1.0);
   vWorld = wp.xyz;
+  vReflUv = uReflectMatrix * wp;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -722,8 +802,11 @@ uniform vec3 uShallow;
 uniform vec3 uSky;
 uniform vec3 uSunCol;
 uniform vec3 uAbsorb;
+uniform sampler2D tReflect;
+uniform float uHasReflect;
 varying vec3 vWorld;
 varying vec3 vPos;
+varying vec4 vReflUv;
 ${WATER_COMMON}
 vec3 waveNormal(vec2 p, float t){
   float e = 0.045;
@@ -751,15 +834,14 @@ void main(){
   float ndv = max(dot(n, V), 0.0);
   /* Schlick fresnel, water F0 = 0.02 (IOR 1.333) */
   float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
-  fres = clamp(fres, 0.03, 0.80);
+  fres = clamp(fres, 0.03, 0.88);
   vec3 R = reflect(-V, n);
   R.y = abs(R.y);
   vec3 L = normalize(uSunDir);
 
   /* sky gradient reflection (v5: muted desaturated teal-grey, no cyan neon) */
   vec3 skyCol = mix(vec3(0.22, 0.36, 0.38), uSky * 0.62, smoothstep(0.0, 0.75, R.y));
-  /* procedural skylight reflection: trace the reflected ray up to the ceiling (y = 7.5)
-     and test whether it lands inside one of the 4 skylight openings */
+  /* procedural skylight reflection (fallback when planar reflection is off, and a subtle brightener otherwise) */
   float tHit = (8.66 - vWorld.y) / max(R.y, 0.06);
   vec2 hp = vWorld.xz + R.xz * tHit;
   float inX = 1.0 - smoothstep(1.7, 2.15, abs(hp.x));
@@ -769,14 +851,31 @@ void main(){
     inZ = max(inZ, 1.0 - smoothstep(2.45, 3.05, abs(hp.y - zc)));
   }
   float skyMask = inX * inZ * smoothstep(0.02, 0.18, R.y);
-  skyCol += vec3(0.95, 0.97, 0.94) * skyMask * 1.50;
+  skyCol += vec3(0.95, 0.97, 0.94) * skyMask * 1.25;
+
+  /* ---- planar mirror reflection (v6): half-res target rendered from the mirrored camera below the water line.
+   * Dual-octave wave slopes distort the projected UV so arches, columns, frosted windows & skylights
+   * wobble over the ripples; fresnel-weighted, never a hard chrome mirror. ---- */
+  vec3 reflCol = skyCol;
+  if (uHasReflect > 0.5) {
+    vec2 ruv = vReflUv.xy / max(vReflUv.w, 1e-4);
+    float ce = 0.03;
+    float rx = (rippleH(vWorld.xz + vec2(ce, 0.0), uTime) - rippleH(vWorld.xz - vec2(ce, 0.0), uTime)) / (2.0 * ce);
+    float rz = (rippleH(vWorld.xz + vec2(0.0, ce), uTime) - rippleH(vWorld.xz - vec2(0.0, ce), uTime)) / (2.0 * ce);
+    ruv += n.xz * 0.20 + vec2(rx, rz) * 0.50;
+    float inb = step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);
+    vec3 refl = texture2D(tReflect, clamp(ruv, vec2(0.001), vec2(0.999))).rgb;
+    reflCol = mix(skyCol, refl, inb);
+    /* light that bounces off the reflected sky/skylights lifts the body color a touch */
+    reflCol += skyCol * 0.05;
+  }
 
   /* sun specular — restrained high-gloss glint (v5: 1.4 instead of 4.0 so the pool does not blow out) */
   float sd = max(dot(R, L), 0.0);
-  float spec = pow(sd, 256.0) * 2.0 + pow(sd, 40.0) * 0.20 + pow(sd, 8.0) * 0.03;
+  float spec = pow(sd, 256.0) * 2.2 + pow(sd, 40.0) * 0.22 + pow(sd, 8.0) * 0.035;
   float ripples = sin(vWorld.x*3.1 + uTime*1.05 + sin(vWorld.z*2.3 + uTime*0.5)*1.7)
                 * sin(vWorld.z*3.7 - uTime*0.8 + sin(vWorld.x*1.9 + 0.4)*1.5);
-  float glint = smoothstep(0.88, 1.0, ripples);
+  float glint = smoothstep(0.86, 1.0, ripples);
 
   /* Beer-Lambert depth absorption — red absorbed first (Gemini: vec3(0.85, 0.22, 0.14)) */
   float shade = 0.5 + 0.5*sin(vWorld.x*0.35 + vWorld.z*0.27 + uTime*0.2);
@@ -784,10 +883,12 @@ void main(){
   vec3 trans = exp(-uAbsorb * (0.40 + 0.65 * shade));
   vec3 body = base * clamp(trans * 1.35, 0.30, 1.0);
 
-  vec3 col = mix(body, skyCol, fres);
-  col += uSunCol * (spec + glint * (0.02 + 0.16 * fres));
-  float alpha = mix(0.30, 0.86, fres) + glint * 0.06 + skyMask * 0.14;
-  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.97));
+  float reflMix = clamp(fres * 1.42 + 0.03, 0.0, 0.90);
+  vec3 col = mix(body, reflCol, reflMix);
+  col += uSunCol * (spec + glint * (0.025 + 0.18 * fres));
+  float alpha = mix(0.32, 0.96, reflMix) + glint * 0.05;
+  if (uHasReflect > 0.5) alpha = max(alpha, smoothstep(0.25, 0.05, R.y) * 0.0 + alpha);
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.985));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -857,8 +958,8 @@ function buildPool(tex, opts = {}) {
   const shared = {
     uCausticTex: { value: tex.caustic },
     uTime: { value: 0 },
-    uCausticCol: { value: new THREE.Color().setRGB(0.48, 0.78, 0.72) },
-    uCausticStr: { value: 0.13 },
+    uCausticCol: { value: new THREE.Color().setRGB(0.52, 0.84, 0.78) },
+    uCausticStr: { value: 0.195 },
   };
 
   /* ---- photoreal glazed ceramic (AI mosaic photo + tangent normal + roughness + caustic/wet FX + macro FX)
@@ -874,7 +975,7 @@ function buildPool(tex, opts = {}) {
   }), shared);
   const ceilMat = new THREE.MeshStandardMaterial({
     map: tex.poolCeil.map, normalMap: tex.poolCeil.normal, normalScale: new THREE.Vector2(1.30, 1.30),
-    roughnessMap: tex.poolCeil.rough, roughness: 1.0, metalness: 0.0, color: 0x8a9792, emissive: 0x354e4c, emissiveIntensity: 0.68, envMapIntensity: 0.10,
+    roughnessMap: tex.poolCeil.rough, roughness: 1.0, metalness: 0.0, color: 0x6a7c78, emissive: 0x2c4240, emissiveIntensity: 0.36, envMapIntensity: 0.10,
   });
   const colMat = addPoolWaterFX(new THREE.MeshStandardMaterial({
     map: tex.poolCol.map, normalMap: tex.poolCol.normal, normalScale: new THREE.Vector2(1.35, 1.35),
@@ -884,12 +985,28 @@ function buildPool(tex, opts = {}) {
     map: tex.poolWall.map, normalMap: tex.poolWall.normal, normalScale: new THREE.Vector2(1.50, 1.50),
     roughnessMap: tex.poolWall.rough, roughness: 1.0, metalness: 0.0, color: 0xa0b5ac, envMapIntensity: 0.34,
   }), shared);
-  /* world-space macro breakup + contact AO + cool water bounce (stacked on the pool caustic FX) */
+  /* world-space macro breakup + contact AO + cool water bounce (stacked on the pool caustic FX)
+   * v6 — grime runnels from the damp ceiling & waterline, mossy damp staining, stronger vertical streak breakup */
+  const poolGrime = `
+    /* vertical damp runnels running down the tiled walls & columns */
+    float sy = mp.y;
+    float st1 = mwFbm(vec2((mp.x + mp.z) * 0.80, sy * 0.15));
+    float st2 = mwFbm(vec2((mp.x - mp.z) * 2.2 + 4.0, sy * 0.38) + 3.0);
+    float dampTop = smoothstep(7.6, 2.2, sy) * (1.0 - smoothstep(0.30, 1.3, sy) * 0.0);
+    float run1 = smoothstep(0.50, 0.78, st1) * dampTop;
+    diffuseColor.rgb *= 1.0 - 0.30 * run1;
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.70, 0.86, 0.78), smoothstep(0.52, 0.80, st2) * 0.50);
+    /* damp waterline band: darker + slightly mossy just above the water (0.35..1.5 m) */
+    float dampLow = 1.0 - smoothstep(0.35, 1.55, sy + 0.16 * (st1 - 0.5));
+    diffuseColor.rgb *= mix(1.0, 0.66, dampLow);
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.78, 0.90, 0.80), dampLow * 0.55);
+  `;
   const poolMacro = {
-    origin: [220, 0], height: H, aoFloor: 0.55, aoFloorSpan: 0.80, aoCeil: 0.70, aoCeilSpan: 0.95,
+    origin: [220, 0], height: H, aoFloor: 0.62, aoFloorSpan: 0.85, aoCeil: 0.74, aoCeilSpan: 1.0,
     freq: 0.24, macro: 0.86, tintA: [0.80, 0.92, 0.94], tintB: [1.04, 1.02, 0.92],
     damp: 1.0, dampFreq: 0.15, roughVar: 0.20,
-    bounceColor: [0.42, 0.72, 0.74], bounce: 0.050, bounceSpan: 1.9,
+    bounceColor: [0.42, 0.72, 0.74], bounce: 0.055, bounceSpan: 1.9,
+    custom: poolGrime,
   };
   addMacroFX(wallMat, { ...poolMacro, tag: 'pool-wall' });
   addMacroFX(archMat, { ...poolMacro, tag: 'pool-arch' });
@@ -922,7 +1039,7 @@ function buildPool(tex, opts = {}) {
   }
 
   /* ---- wet waterline band (meniscus) on perimeter walls ---- */
-  const wetMat = new THREE.MeshBasicMaterial({ map: tex.wetBand, color: 0x0a3742, transparent: true, opacity: 0.9, depthWrite: false });
+  const wetMat = new THREE.MeshBasicMaterial({ map: tex.wetBand, color: 0x0d3a44, transparent: true, opacity: 0.78, depthWrite: false });
   {
     const bandH = 0.62, bandY = 0.32 + bandH / 2;
     const gNS = new THREE.PlaneGeometry(XW * 2, bandH);
@@ -961,11 +1078,14 @@ function buildPool(tex, opts = {}) {
     shape.lineTo(OPEN, 0); shape.lineTo(OPEN, SPRING);
     shape.absarc(0, SPRING, OPEN, 0, Math.PI, false);
     shape.lineTo(-OPEN, 0); shape.lineTo(-BW, 0);
-    const archGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.5, bevelEnabled: false, curveSegments: 22 });
+    const archGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.5, bevelEnabled: true, bevelSize: 0.045, bevelThickness: 0.045, bevelSegments: 2, curveSegments: 22 });
     archGeo.rotateY(Math.PI / 2);
     scaleUV(archGeo, 1 / TU, 1 / TU);
     const bayCenters = [-21, -15, -9, -3, 3, 9, 15, 21];
-    const colGeo = new THREE.BoxGeometry(1.12, H, 1.12); scaleUV(colGeo, 1.12 / TU, H / TU);
+    /* v6 — chamfered column: extruded rounded square section so vertical edges catch a soft bevel highlight */
+    const colGeo = roundedBoxGeo(1.12, 1.12, H, 0.065, 2);
+    colGeo.rotateX(-Math.PI / 2);
+    colGeo.computeVertexNormals();
     /* glazed ceramic trim material (plain, shares the pool wet / caustic FX) */
     const trimCeramic = addPoolWaterFX(new THREE.MeshStandardMaterial({ color: 0x93a59b, roughness: 0.38, metalness: 0.0, envMapIntensity: 0.45 }), shared);
     const trimWhite = addPoolWaterFX(new THREE.MeshStandardMaterial({ color: 0xb9beb4, roughness: 0.60, metalness: 0.0, envMapIntensity: 0.30 }), shared);
@@ -1003,11 +1123,56 @@ function buildPool(tex, opts = {}) {
         columnPos.push([ax, zb]);
       }
     }
-    addInstanced(group, UNIT_BOX, trimCeramic, [...plinth1, ...plinth2, ...colBase1, ...colBase2], { cast: true });
-    addInstanced(group, UNIT_BOX, trimWhite, [...impost1, ...impost2, ...colCap1, ...colCap2, ...coping], { cast: true });
-    addInstanced(group, UNIT_BOX, trimWhite, jambs, { cast: true });
+    addInstanced(group, UNIT_BEVEL, trimCeramic, [...plinth1, ...plinth2, ...colBase1, ...colBase2], { cast: true });
+    addInstanced(group, UNIT_BEVEL, trimWhite, [...impost1, ...impost2, ...colCap1, ...colCap2, ...coping], { cast: true });
+    addInstanced(group, UNIT_BEVEL, trimWhite, jambs, { cast: true });
     const arcGeo = new THREE.TorusGeometry(OPEN + 0.045, 0.085, 8, 30, Math.PI);
     addInstanced(group, arcGeo, trimWhite, arcs, { cast: true });
+  }
+
+  /* ---- v6 wet tiled deck & entry steps (target photo): stepped terrazzo benches around the right-hand pier row,
+   * plus low stepped pool-edge decks under the frosted windows ---- */
+  {
+    const deckMat = addPoolWaterFX(new THREE.MeshStandardMaterial({
+      map: tex.poolFloor.map, normalMap: tex.poolFloor.normal, normalScale: new THREE.Vector2(1.15, 1.15),
+      roughnessMap: tex.poolFloor.rough, roughness: 1.0, metalness: 0.0, color: 0x93a79e, envMapIntensity: 0.30,
+    }), shared);
+    addMacroFX(deckMat, {
+      tag: 'pool-deck', origin: [220, 0], height: 0, freq: 0.32, macro: 0.80, dampFreq: 0.26, damp: 1.0, roughVar: 0.22,
+      tintA: [0.80, 0.92, 0.90], tintB: [1.05, 1.02, 0.92],
+      custom: `
+        float top = smoothstep(0.30, 0.52, mp.y);
+        diffuseColor.rgb *= mix(0.80, 1.0, top);
+        float grime = mwFbm(mp.xz * 0.55 + vec2(5.0, 9.0));
+        diffuseColor.rgb *= 1.0 - 0.16 * smoothstep(0.50, 0.80, grime);
+      `,
+    });
+    const bayC = [-21, -15, -9, -3, 3, 9, 15, 21];
+    const lowM = [], highM = [];
+    for (const zc of bayC) {
+      for (const sz of [-1, 1]) {
+        const pz = zc + sz * 2.5;
+        lowM.push(composeM(8.5, 0.185, pz, 0, 0, 0, 2.42, 0.37, 1.72));
+        highM.push(composeM(8.5, 0.30, pz, 0, 0, 0, 1.80, 0.60, 1.34));
+      }
+    }
+    /* left-hand pier row: a lower single-course wet ledge only (target has the stepped benches on the right) */
+    for (const zc of bayC) {
+      for (const sz of [-1, 1]) {
+        lowM.push(composeM(-8.5, 0.185, zc + sz * 2.5, 0, 0, 0, 2.20, 0.37, 1.60));
+      }
+    }
+    const deckGeoLow = new THREE.BoxGeometry(1, 1, 1); scaleUV(deckGeoLow, 2.3, 1.9);
+    const deckGeoHigh = new THREE.BoxGeometry(1, 1, 1); scaleUV(deckGeoHigh, 1.7, 1.5);
+    addInstanced(group, deckGeoLow, deckMat, lowM, { cast: true, receive: true });
+    addInstanced(group, deckGeoHigh, deckMat, highM, { cast: true, receive: true });
+    /* stepped pool-edge decks under the window walls: long low terrace + narrower upper step */
+    for (const sx of [1, -1]) {
+      const t1 = new THREE.BoxGeometry(1.25, 0.40, 44); scaleUV(t1, 3.6, 28);
+      const m1 = new THREE.Mesh(t1, deckMat); m1.position.set(sx * 12.36, 0.20, 0); m1.castShadow = true; m1.receiveShadow = true; group.add(m1);
+      const t2 = new THREE.BoxGeometry(0.62, 0.22, 44); scaleUV(t2, 2.0, 28);
+      const m2 = new THREE.Mesh(t2, deckMat); m2.position.set(sx * 11.42, 0.11, 0); m2.receiveShadow = true; group.add(m2);
+    }
   }
 
   /* ---- soft AO contact shadows under columns & piers (instanced decals on the floor) ---- */
@@ -1130,7 +1295,7 @@ function buildPool(tex, opts = {}) {
       group.add(patch);
     }
   }
-  /* ---- water surface (custom shader) ---- */
+  /* ---- water surface (custom shader + optional planar mirror reflection target) ---- */
   const waterUniforms = {
     uTime: { value: 0 },
     uSunDir: { value: new THREE.Vector3(-0.42, 1, 0.18).normalize() },
@@ -1139,7 +1304,11 @@ function buildPool(tex, opts = {}) {
     uSky: { value: new THREE.Color(0xb2c6c0) },
     uSunCol: { value: new THREE.Color(0xfff6e8) },
     uAbsorb: { value: new THREE.Vector3(0.85, 0.22, 0.14) },
+    uReflectMatrix: { value: new THREE.Matrix4() },
+    tReflect: { value: null },
+    uHasReflect: { value: 0.0 },
   };
+  let reflection = null;
   {
     const geo = new THREE.PlaneGeometry(XW * 2 - 0.06, ZL * 2 - 0.06, 56, 96);
     geo.rotateX(-Math.PI / 2);
@@ -1150,6 +1319,19 @@ function buildPool(tex, opts = {}) {
     const water = new THREE.Mesh(geo, mat);
     water.renderOrder = 3;
     group.add(water);
+    if (opts.reflect) {
+      /* half-resolution HDR target for the mirrored-camera pass (rendered by engine.renderReflection) */
+      const rt = new THREE.WebGLRenderTarget(640, 360, {
+        minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat,
+        type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: false, generateMipmaps: false,
+      });
+      waterUniforms.tReflect.value = rt.texture;
+      waterUniforms.uHasReflect.value = 1.0;
+      reflection = {
+        rt, mesh: water, planeY: 0.35, textureMatrix: waterUniforms.uReflectMatrix.value,
+        virtualCamera: new THREE.PerspectiveCamera(), origin,
+      };
+    }
   }
 
   /* ---- waterline foam: perimeter froth strips + rings around every column base ---- */
@@ -1297,9 +1479,9 @@ function buildPool(tex, opts = {}) {
   doorGlow.scale.set(3.0, 3.6, 1); doorGlow.position.set(0, 1.5, -ZL + 0.35); group.add(doorGlow);
 
   /* ---- lights (v5: soft overcast skylight fill + neutral sun — deep but readable shadows like a real pool photo) ---- */
-  const hemi = new THREE.HemisphereLight(0xb6c6c0, 0x6a8480, 0.55); group.add(hemi);
-  const amb = new THREE.AmbientLight(0x5a7a78, 0.16); group.add(amb);
-  const sun = new THREE.DirectionalLight(0xfff7ee, 1.35);
+  const hemi = new THREE.HemisphereLight(0xbccbc5, 0x627975, 0.52); group.add(hemi);
+  const amb = new THREE.AmbientLight(0x5a7a78, 0.15); group.add(amb);
+  const sun = new THREE.DirectionalLight(0xfff7ee, 1.42);
   sun.position.set(-0.42 * 48, 48, 0.18 * 48); group.add(sun);
   const sunTarget = new THREE.Object3D(); sunTarget.position.set(0, 0, 0); group.add(sunTarget); sun.target = sunTarget;
   /* PCFSoft shadow-mapped key light: columns, arches, skylight frames and floats throw soft sun shadows */
@@ -1374,14 +1556,14 @@ function buildPool(tex, opts = {}) {
     fragments, door: { x: 0, z: -ZL + 1.25, r: 2.6, group: doorGroup, sign: doorSign },
     observerSpots, observerY: 0.34, sun, envMap: null,
     fog: { color: 0x6f8786, density: 0.014, viewDist: 62 },
-    bg: 0x6f8786, exposure: 1.00,
+    bg: 0x6f8786, exposure: 1.05, reflection,
     grade: {
-      contrast: 1.15, sat: 0.64, gain: [1.01, 0.995, 0.97], lift: [-0.004, -0.002, 0.002],
-      shadowTint: [-0.006, 0.004, 0.006], highTint: [0.010, 0.008, 0.004],
-      barrel: 0.020, ca: 0.20, grain: 0.028, vignette: 0.42, scan: 0.005,
-      bloom: 0.16, threshold: 1.30, knee: 0.25,
-      halation: 0.05, breath: 0.3, sCurve: 0.14,
-      toe: 0.012, hiDesat: 0.20,
+      contrast: 1.17, sat: 0.70, gain: [1.01, 1.0, 1.0], lift: [0.030, 0.032, 0.034],
+      shadowTint: [0.0, 0.003, 0.004], highTint: [0.010, 0.008, 0.004],
+      barrel: 0.020, ca: 0.18, grain: 0.028, vignette: 0.18, scan: 0.005,
+      bloom: 0.17, threshold: 1.30, knee: 0.25,
+      halation: 0.05, breath: 0.28, sCurve: 0.14,
+      toe: 0.0, hiDesat: 0.18, soft: 0.035, roll: 0.86,
     },
     update,
   };
@@ -1443,6 +1625,44 @@ function makeBladeGeometry(w, h) {
   return g;
 }
 
+/* v6 — a soft wildgrass CLUMP: 6 thin leaning blades fanned from one root so instanced tufts read as
+ * fine natural meadow grass, never as fat dark spikes. Vertex normals point up (sky-lit translucent feel). */
+function makeGrassClumpGeometry(blades = 6, h = 0.50) {
+  const pos = [], uv = [], idx = [];
+  const rng = mulberry32(8181);
+  for (let b = 0; b < blades; b++) {
+    const ang = (b / blades) * TAU + rng() * 0.9;
+    const dirX = Math.cos(ang), dirZ = Math.sin(ang);
+    const px = -dirZ, pz = dirX;
+    const bx = dirX * 0.030, bz = dirZ * 0.030;
+    const len = h * (0.66 + rng() * 0.42);
+    const lean = 0.09 + rng() * 0.15;
+    const w0 = 0.020 + rng() * 0.008;
+    const segs = 3;
+    const base = pos.length / 3;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const y = len * t;
+      const off = lean * t * t;
+      const half = w0 * (1 - t * 0.92);
+      pos.push(bx + dirX * off - px * half, y, bz + dirZ * off - pz * half);
+      pos.push(bx + dirX * off + px * half, y, bz + dirZ * off + pz * half);
+      uv.push(0, t, 1, t);
+      if (i < segs) { const a = base + i * 2; idx.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  /* bias normals upward: sky-lit, no black back-facing blades */
+  const nrm = g.attributes.normal;
+  for (let i = 0; i < nrm.count; i++) nrm.setXYZ(i, nrm.getX(i) * 0.2, 0.96, nrm.getZ(i) * 0.2);
+  nrm.needsUpdate = true;
+  return g;
+}
+
 function makeCrossQuadGeometry(w, h) {
   const g = new THREE.BufferGeometry();
   const hw = w / 2;
@@ -1472,8 +1692,8 @@ void main() {
   float s2 = sin(uTime * 2.35 + ip.x * 0.9 + ip.z * 0.7);
   float sway = s1 * 0.65 + s2 * 0.35;
   float bend = vH * vH;
-  p.x += sway * bend * 0.30 * uSway;
-  p.z += cos(uTime * 1.1 + ip.z * 0.3) * bend * 0.13 * uSway;
+  p.x += sway * bend * 0.16 * uSway;
+  p.z += cos(uTime * 1.1 + ip.z * 0.3) * bend * 0.07 * uSway;
   vec4 wp = modelMatrix * instanceMatrix * vec4(p, 1.0);
   vCol = instanceColor;
   vFogDepth = length(wp.xyz - cameraPosition);
@@ -1490,8 +1710,11 @@ varying float vH;
 varying vec3 vCol;
 varying float vFogDepth;
 void main() {
-  vec3 c = mix(uBase, uTip, vH * vH) * vCol;
-  c *= 0.78 + 0.34 * vH;
+  /* v6 — soft olive wildgrass: brighter base so tufts never read as black spikes; tips pick up a
+     translucent sky-lit glow (backlit grass feel) instead of hard dark silhouettes */
+  vec3 c = mix(uBase, uTip, smoothstep(0.0, 1.0, vH * vH * 0.55 + vH * 0.45)) * vCol;
+  c *= 0.84 + 0.34 * vH;
+  c = mix(c, c * 1.14 + vec3(0.045, 0.052, 0.026), smoothstep(0.50, 1.0, vH) * 0.42);
   float f = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
   c = mix(c, uFogColor, clamp(f, 0.0, 1.0));
   gl_FragColor = vec4(c, 1.0);
@@ -1540,16 +1763,33 @@ function buildField(tex, opts = {}) {
   const full = !opts.soft;
   const origin = new THREE.Vector3(440, 0, 0);
   const group = new THREE.Group(); group.name = 'zone2'; group.position.copy(origin);
+  const sstepJS = (a, b, x) => { let t = (x - a) / (b - a); t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
   const terrainH = (x, z) =>
     1.25 * Math.sin(x * 0.036 + 0.4) * Math.cos(z * 0.032 + 0.2)
     + 0.80 * Math.sin((x + z) * 0.022 + 1.1)
     + 0.42 * Math.sin((x - z) * 0.047 + 0.6) * Math.cos(z * 0.040 + 0.3)
     + 0.20 * Math.sin(x * 0.088 + 2.1) * Math.sin(z * 0.079 + 0.9)
-    + 0.08 * Math.sin(x * 0.19 + 0.5) * Math.cos(z * 0.17 + 1.7);
+    + 0.08 * Math.sin(x * 0.19 + 0.5) * Math.cos(z * 0.17 + 1.7)
+    /* v6 — grassy hill rising on the right / back-right like the target photo */
+    + 4.3 * sstepJS(7, 31, x) * (0.42 + 0.58 * (1 - sstepJS(-26, 10, z)))
+    + 2.4 * sstepJS(26, 58, x) * (1 - sstepJS(-44, -4, z));
   const groundY = (x, z) => terrainH(x, z);
+  /* height of the RENDERED terrain mesh (128×128 plane over 260 m, bilinear between its vertices) so
+   * path ribbons / flagstones sit exactly on the visible ground surface instead of poking through */
+  const TER_N = 128, TER_SIZE = 260, TER_CELL = TER_SIZE / TER_N;
+  const terrainMeshH = (x, z) => {
+    const gx = Math.max(0, Math.min(TER_N - 0.0001, (x + TER_SIZE / 2) / TER_CELL));
+    const gz = Math.max(0, Math.min(TER_N - 0.0001, (z + TER_SIZE / 2) / TER_CELL));
+    const ix = Math.floor(gx), iz = Math.floor(gz);
+    const fx = gx - ix, fz = gz - iz;
+    const x0 = -TER_SIZE / 2 + ix * TER_CELL, z0 = -TER_SIZE / 2 + iz * TER_CELL;
+    const h00 = terrainH(x0, z0), h10 = terrainH(x0 + TER_CELL, z0);
+    const h01 = terrainH(x0, z0 + TER_CELL), h11 = terrainH(x0 + TER_CELL, z0 + TER_CELL);
+    return (h00 * (1 - fx) + h10 * fx) * (1 - fz) + (h01 * (1 - fx) + h11 * fx) * fz;
+  };
 
   const fogColor = new THREE.Color(0xa89c90);
-  const fogDensity = 0.0105;
+  const fogDensity = 0.0100;
 
   /* ---- terrain (smoother rolling hills, 128×128 grid) + photoreal grass / moss ground ---- */
   {
@@ -1650,20 +1890,27 @@ function buildField(tex, opts = {}) {
     eyeBaseYaw = Math.atan2(dir.x, dir.z);
   }
 
-  /* ---- floating clock — DOUBLE-SIDED (digits read correctly from either side) ---- */
+  /* ---- floating clock — DOUBLE-SIDED (digits read correctly from either side); v6 lit + slightly emissive so it sits in the dusk air instead of reading as a flat sticker ---- */
   const clock = new THREE.Group();
   const clockHands = [];
   {
-    const faceMat = new THREE.MeshBasicMaterial({ map: tex.clock, transparent: true, alphaTest: 0.35 });
+    const faceMat = new THREE.MeshStandardMaterial({
+      map: tex.clock, transparent: true, alphaTest: 0.35, roughness: 0.62, metalness: 0.0,
+      emissive: 0xffffff, emissiveMap: tex.clock, emissiveIntensity: 0.20, envMapIntensity: 0.28,
+    });
+    addMacroFX(faceMat, {
+      tag: 'field-clock', origin: [440, 0], height: 0, freq: 1.4, macro: 0.7, dampFreq: 1.1, damp: 0.55, roughVar: 0.22,
+      tintA: [0.90, 0.90, 0.92], tintB: [1.05, 1.01, 0.94],
+    });
     const geo = new THREE.CircleGeometry(2.7, 48);
     const faceF = new THREE.Mesh(geo, faceMat); faceF.position.z = 0.05; clock.add(faceF);
     const faceB = new THREE.Mesh(geo, faceMat); faceB.position.z = -0.05; faceB.rotation.y = Math.PI; clock.add(faceB);
     // inner backing disc so the middle isn't see-through
-    const back = new THREE.Mesh(new THREE.CircleGeometry(2.35, 40), new THREE.MeshStandardMaterial({ color: 0xc9c0b0, roughness: 0.6 }));
+    const back = new THREE.Mesh(new THREE.CircleGeometry(2.35, 40), new THREE.MeshStandardMaterial({ color: 0xc9c0b0, roughness: 0.68, envMapIntensity: 0.22 }));
     back.position.z = 0; clock.add(back);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(2.74, 0.17, 12, 56), new THREE.MeshStandardMaterial({ color: 0xa9a08e, roughness: 0.55 }));
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(2.74, 0.17, 12, 56), new THREE.MeshStandardMaterial({ color: 0xa9a08e, roughness: 0.58, envMapIntensity: 0.25 }));
     clock.add(rim);
-    const hm = new THREE.MeshBasicMaterial({ color: 0x3a3a44 });
+    const hm = new THREE.MeshStandardMaterial({ color: 0x33333c, roughness: 0.55 });
     const hGeo = new THREE.BoxGeometry(0.15, 1.45, 0.05); hGeo.translate(0, 0.62, 0);
     const mGeo = new THREE.BoxGeometry(0.10, 2.05, 0.05); mGeo.translate(0, 0.92, 0);
     for (const s of [1, -1]) {
@@ -1680,7 +1927,7 @@ function buildField(tex, opts = {}) {
   /* ---- liminal arch gates: an avenue receding toward the white door, plus side & distant ones ---- */
   /* v5 — weathered travertine/limestone arches: darker, warm-grey, heavy rain streaks and damp (not bright pastel cream) */
   const archMat = new THREE.MeshStandardMaterial({
-    map: tex.marble.map, color: 0xd2c8b4,
+    map: tex.marble.map, color: 0xc3bcae,
     normalMap: tex.marble.normal, normalScale: new THREE.Vector2(1.50, 1.50),
     roughnessMap: tex.marble.rough, roughness: 1.0, metalness: 0.0,
     emissive: 0x2a2722, emissiveIntensity: 0.02, envMapIntensity: 0.20,
@@ -1688,10 +1935,16 @@ function buildField(tex, opts = {}) {
   addMacroFX(archMat, {
     tag: 'field-marble', origin: [440, 0], height: 0,
     freq: 0.42, macro: 0.92, dampFreq: 0.30, damp: 0.70, roughVar: 0.28,
-    tintA: [0.88, 0.89, 0.92], tintB: [1.06, 1.00, 0.88],
+    tintA: [0.86, 0.88, 0.92], tintB: [1.06, 1.00, 0.88],
+    /* v6 — ashlar block courses (staggered joints + per-block tone + bevelled seam edges) + mossy damp foot */
+    ashlar: { h: 0.62, w: 0.92, joint: 0.026, depth: 0.46, tint: 0.10 },
+    groundMoss: { y0: 0.16, y1: 1.04, dark: 0.36, mossy: 0.58, color: [0.40, 0.48, 0.28] },
     custom: `
       float streak = mwFbm(vec2(mp.x * 1.6 + mp.z * 1.2, mp.y * 0.24));
       diffuseColor.rgb *= 0.84 + 0.24 * streak;
+      /* rain-washed drip streaks running down the blocks */
+      float drip = mwFbm(vec2((mwL.x + mwL.z) * 2.6, mp.y * 0.32) + 8.0);
+      diffuseColor.rgb *= 1.0 - 0.16 * smoothstep(0.52, 0.80, drip);
     `,
   });
   {
@@ -1725,6 +1978,10 @@ function buildField(tex, opts = {}) {
     /* 3D masonry detail: stepped plinths, impost capitals, keystone, convex arch trim (instanced) */
     const marbleTrimMat = new THREE.MeshStandardMaterial({
       color: 0xc2b8a2, roughness: 0.70, metalness: 0.0, envMapIntensity: 0.18,
+    });
+    addMacroFX(marbleTrimMat, {
+      tag: 'field-trim', origin: [440, 0], height: 0, freq: 0.75, macro: 0.80, dampFreq: 0.55, damp: 0.65, roughVar: 0.22,
+      tintA: [0.85, 0.87, 0.90], tintB: [1.05, 1.00, 0.90],
     });
     const trimGeo = new THREE.TorusGeometry(1.61, 0.080, 8, 30, Math.PI);
     const dPl1 = [], dPl2 = [], dImp = [], dKey = [], dTrim = [];
@@ -1764,7 +2021,7 @@ function buildField(tex, opts = {}) {
         group.add(sh);
       }
     }
-    addInstanced(group, UNIT_BOX, marbleTrimMat, [...dPl1, ...dPl2, ...dImp, ...dKey], { cast: true, receive: true });
+    addInstanced(group, UNIT_BEVEL, marbleTrimMat, [...dPl1, ...dPl2, ...dImp, ...dKey], { cast: true, receive: true });
     addInstanced(group, trimGeo, marbleTrimMat, dTrim, { cast: true, receive: true });
   }
 
@@ -1795,44 +2052,44 @@ function buildField(tex, opts = {}) {
     }
   }
 
-  /* ---- instanced wind-swept grass tufts & wildflowers ---- */
+  /* ---- instanced wind-swept wildgrass clumps & wildflowers ---- */
   const grassUniforms = { uTime: { value: 0 }, uSway: { value: 1.0 } };
   {
     const rng = mulberry32(5151);
-    const bladeGeo = makeBladeGeometry(0.055, 0.42);
+    const bladeGeo = makeGrassClumpGeometry(6, 0.50);
     const grassMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: grassUniforms.uTime, uSway: grassUniforms.uSway,
-        uTip: { value: new THREE.Vector3(0.50, 0.54, 0.30) },
-        uBase: { value: new THREE.Vector3(0.07, 0.09, 0.045) },
+        uTip: { value: new THREE.Vector3(0.58, 0.63, 0.35) },
+        uBase: { value: new THREE.Vector3(0.18, 0.205, 0.10) },
         uFogColor: { value: fogColor.clone() },
         uFogDensity: { value: fogDensity },
       },
       vertexShader: GRASS_VERT, fragmentShader: GRASS_FRAG, side: THREE.DoubleSide,
     });
-    const N_GRASS = 1400;
+    const N_GRASS = 1500;
     const gInst = new THREE.InstancedMesh(bladeGeo, grassMat, N_GRASS);
     gInst.frustumCulled = false;
-    const colors = [0x4c5c36, 0x56683d, 0x5f6f42, 0x45542f, 0x667545, 0x3e4c2b, 0x6f7a4a];
+    const colors = [0x66743f, 0x707d46, 0x7a864c, 0x5e6c3b, 0x838b55, 0x55633a, 0x8b9058];
     const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), P = new THREE.Vector3(), S = new THREE.Vector3();
     const up = new THREE.Vector3(0, 1, 0);
     const col = new THREE.Color();
     const pathX = (z) => { const i = (15 - z) / 3.2; return Math.sin(i * 0.9) * 1.9; };
     let placed = 0, guard = 0;
-    while (placed < N_GRASS && guard++ < 8000) {
+    while (placed < N_GRASS && guard++ < 9000) {
       let x, z;
-      if (placed < 1050) { const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 27; x = Math.cos(a) * r; z = -8 + Math.sin(a) * r; }
+      if (placed < 1100) { const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 27; x = Math.cos(a) * r; z = -8 + Math.sin(a) * r; }
       else { const a = rng() * Math.PI * 2, r = 27 + rng() * 30; x = Math.cos(a) * r; z = -8 + Math.sin(a) * r; }
-      if (z > -35 && z < 16 && Math.abs(x - pathX(z)) < 0.85) continue; // keep stepping stones clear
+      if (z > -35 && z < 16 && Math.abs(x - pathX(z)) < 1.05) continue; // keep the stone path clear
       if (Math.hypot(x - 0, z + 36) < 2.6) continue; // keep the white door base clear
       P.set(x, terrainH(x, z) - 0.02, z);
       Q.setFromAxisAngle(up, rng() * Math.PI * 2);
-      const sc = 0.52 + rng() * 0.72;
-      S.set(0.9 + rng() * 0.7, sc, 1);
+      const sc = 0.66 + rng() * 0.62;
+      S.set(0.85 + rng() * 0.50, sc, 0.85 + rng() * 0.50);
       M.compose(P, Q, S);
       gInst.setMatrixAt(placed, M);
       col.setHex(colors[Math.floor(rng() * colors.length)]);
-      const v = 0.72 + rng() * 0.42;
+      const v = 0.80 + rng() * 0.34;
       col.multiplyScalar(v);
       gInst.setColorAt(placed, col);
       placed++;
@@ -1842,7 +2099,7 @@ function buildField(tex, opts = {}) {
     if (gInst.instanceColor) gInst.instanceColor.needsUpdate = true;
     group.add(gInst);
 
-    /* flowers */
+    /* flowers — fuller white daisy colonies spread across the meadow */
     const flowerGeoL = makeCrossQuadGeometry(0.30, 0.46);
     const flowerMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -1851,19 +2108,31 @@ function buildField(tex, opts = {}) {
       },
       vertexShader: FLOWER_VERT, fragmentShader: FLOWER_FRAG, side: THREE.DoubleSide,
     });
-    const N_FL = 190;
+    const N_FL = 320;
     const fInst = new THREE.InstancedMesh(flowerGeoL, flowerMat, N_FL);
     fInst.frustumCulled = false;
     const tints = [[1.10, 1.04, 0.98], [1.12, 0.94, 1.04], [1.08, 1.02, 0.9], [0.92, 0.98, 1.14], [1.08, 1.08, 1.08], [1.12, 0.9, 1.0]];
+    /* a few daisy colonies (clusters of 5-9) plus scattered singles */
+    const colonies = [];
+    for (let i = 0; i < 22; i++) {
+      const a = rng() * Math.PI * 2, r = 2.5 + Math.sqrt(rng()) * 24;
+      colonies.push([Math.cos(a) * r, -8 + Math.sin(a) * r]);
+    }
     let fp = 0; guard = 0;
-    while (fp < N_FL && guard++ < 4000) {
-      const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 34;
-      const x = Math.cos(a) * r, z = -8 + Math.sin(a) * r;
-      if (z > -35 && z < 16 && Math.abs(x - pathX(z)) < 0.9) continue;
+    while (fp < N_FL && guard++ < 6000) {
+      let x, z;
+      if (fp < 150) {
+        const c = colonies[fp % colonies.length];
+        x = c[0] + (rng() - 0.5) * 2.4; z = c[1] + (rng() - 0.5) * 2.4;
+      } else {
+        const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 34;
+        x = Math.cos(a) * r; z = -8 + Math.sin(a) * r;
+      }
+      if (z > -35 && z < 16 && Math.abs(x - pathX(z)) < 1.0) continue;
       if (Math.hypot(x - 0, z + 36) < 2.6) continue;
       P.set(x, terrainH(x, z) - 0.02, z);
       Q.setFromAxisAngle(up, rng() * Math.PI * 2);
-      const sc = 0.65 + rng() * 0.62;
+      const sc = 0.55 + rng() * 0.55;
       S.set(sc, sc, sc);
       M.compose(P, Q, S);
       fInst.setMatrixAt(fp, M);
@@ -1877,24 +2146,111 @@ function buildField(tex, opts = {}) {
     group.add(fInst);
   }
 
-  /* ---- stepping-stone path: rough weathered flagstones (photo stone texture, not smooth white ovals) ---- */
+  /* ---- v6 natural flagstone path: soil/moss bed ribbon + irregular polygonal stone slabs packed tightly ---- */
   {
-    const stoneMat = new THREE.MeshStandardMaterial({
-      map: tex.marble.map, color: 0x9d9480, roughness: 0.90,
-      normalMap: tex.marble.normal, normalScale: new THREE.Vector2(1.3, 1.3), envMapIntensity: 0.08,
+    const pathX = (z) => { const i = (15 - z) / 3.2; return Math.sin(i * 0.9) * 1.9; };
+    const soilMat = new THREE.MeshStandardMaterial({
+      map: tex.grass.map, color: 0xd6d3b4, normalMap: tex.grass.normal, normalScale: new THREE.Vector2(1.1, 1.1),
+      roughness: 1.0, metalness: 0.0, envMapIntensity: 0.05,
     });
-    const stoneGeo = new THREE.CircleGeometry(0.95, 9); stoneGeo.rotateX(-Math.PI / 2);
-    const srng = mulberry32(9090);
-    for (let i = 0; i < 16; i++) {
-      const z = 15 - i * 3.2;
-      const x = Math.sin(i * 0.9) * 1.9;
-      const m = new THREE.Mesh(stoneGeo, stoneMat);
-      m.position.set(x + (srng() - 0.5) * 0.5, terrainH(x, z) + 0.035, z + (srng() - 0.5) * 0.5);
-      m.scale.set(0.82 + srng() * 0.36, 1, 0.62 + srng() * 0.30);
-      m.rotation.y = srng() * Math.PI;
-      m.receiveShadow = true;
-      group.add(m);
+    addMacroFX(soilMat, {
+      tag: 'field-pathbed', origin: [440, 0], height: 0, freq: 0.5, macro: 0.85, dampFreq: 0.4, damp: 0.9, roughVar: 0.2,
+      tintA: [0.88, 0.92, 0.80], tintB: [1.20, 1.12, 0.86],
+      custom: `
+        /* trampled earth showing through the grass along the path */
+        float earth = smoothstep(0.46, 0.76, mwFbm(mp.xz * 0.85 + vec2(11.0, 4.0)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.28, 1.05, 0.74), earth * 0.55);
+        diffuseColor.rgb *= 0.92 + 0.18 * mwFbm(mp.xz * 2.1 + vec2(3.0, 8.0));
+      `,
+    });
+    {
+      const segs = 44, z0 = 15.5, z1 = -34.5, halfW = 0.84;
+      const pos = [], uv = [], idx = [];
+      for (let i = 0; i <= segs; i++) {
+        const z = z0 + (z1 - z0) * i / segs;
+        const cx = pathX(z);
+        const wob = 0.08 * Math.sin(z * 0.9 + 1.3);
+        for (const sx of [-1, 1]) {
+          const x = cx + sx * (halfW + wob);
+          pos.push(x, terrainMeshH(x, z) + 0.012, z);
+          uv.push((sx + 1) * 0.5 * 1.1, i * 0.5);
+        }
+        if (i < segs) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setIndex(idx); g.computeVertexNormals();
+      const ribbon = new THREE.Mesh(g, soilMat); ribbon.receiveShadow = true; ribbon.name = 'pathBed'; group.add(ribbon);
     }
+    const stoneMat = new THREE.MeshStandardMaterial({
+      map: tex.marble.map, color: 0xd9cfbb, roughness: 0.93,
+      normalMap: tex.marble.normal, normalScale: new THREE.Vector2(1.3, 1.3), envMapIntensity: 0.07,
+    });
+    addMacroFX(stoneMat, {
+      tag: 'field-flagstone', origin: [440, 0], height: 0, freq: 0.85, macro: 0.75, dampFreq: 0.6, damp: 0.8, roughVar: 0.24,
+      tintA: [0.92, 0.93, 0.90], tintB: [1.08, 1.04, 0.95],
+      custom: `
+        float em = mwFbm(mp.xz * 3.1 + vec2(2.0, 7.0));
+        diffuseColor.rgb *= 0.96 + 0.12 * em;
+        float moss = smoothstep(0.52, 0.82, mwFbm(mp.xz * 1.7 + vec2(19.0, 3.0)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.78, 0.88, 0.64), moss * 0.32);
+      `,
+    });
+    const frng = mulberry32(9090);
+    const makeFlagstoneGeo = () => {
+      const n = 7 + Math.floor(frng() * 3);
+      const pts = [];
+      const radius = 0.46;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * TAU + (frng() - 0.5) * 0.36;
+        const r = radius * (0.80 + frng() * 0.32);
+        pts.push([Math.cos(a) * r * 1.14, Math.sin(a) * r * 0.90]);
+      }
+      const sh = new THREE.Shape();
+      sh.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < n; i++) sh.lineTo(pts[i][0], pts[i][1]);
+      sh.closePath();
+      const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.016, bevelEnabled: true, bevelSize: 0.006, bevelThickness: 0.006, bevelSegments: 1, steps: 1, curveSegments: 1 });
+      geo.rotateX(-Math.PI / 2);
+      scaleUV(geo, 0.42, 0.42);
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const NV = 5;
+    const buckets = [];
+    const decalM = [];
+    for (let i = 0; i < NV; i++) buckets.push([]);
+    const variants = [];
+    for (let i = 0; i < NV; i++) variants.push(makeFlagstoneGeo());
+    const pushStone = (x, z, sc, rot, sq) => {
+      const v = Math.floor(frng() * NV);
+      const gy = terrainMeshH(x, z);
+      buckets[v].push(new THREE.Matrix4().compose(
+        new THREE.Vector3(x, gy + 0.002, z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler((frng() - 0.5) * 0.03, rot, (frng() - 0.5) * 0.03)),
+        new THREE.Vector3(sc, 0.85 + frng() * 0.20, sc * sq)));
+      decalM.push(new THREE.Matrix4().compose(
+        new THREE.Vector3(x, gy + 0.016, z),
+        new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rot),
+        new THREE.Vector3(1.08 * sc, 1, 0.94 * sc * sq)));
+    };
+    let row = 0;
+    for (let z = 14.2; z > -34.0; z -= 0.54) {
+      const cx = pathX(z);
+      const side = (row % 2 === 0) ? 1 : -1;
+      const jit = (frng() - 0.5) * 0.12;
+      pushStone(cx - 0.36 + jit, z + (frng() - 0.5) * 0.08, 0.86 + frng() * 0.20, frng() * Math.PI, 0.82 + frng() * 0.22);
+      pushStone(cx + 0.38 + jit, z - 0.26 + (frng() - 0.5) * 0.08, 0.86 + frng() * 0.20, frng() * Math.PI, 0.82 + frng() * 0.22);
+      if (frng() < 0.45) pushStone(cx + side * (1.0 + frng() * 0.14), z + 0.18, 0.44 + frng() * 0.18, frng() * Math.PI, 0.8 + frng() * 0.2);
+      row++;
+    }
+    buckets.forEach((mats, i) => {
+      const im = addInstanced(group, variants[i], stoneMat, mats, { cast: false, receive: true });
+      if (im) { im.frustumCulled = false; im.name = 'flagstone'; }
+    });
+    /* (v6) no stacked black contact sprites under the stones — overlapping radial decals turned the gaps
+     * between slabs into dark mud bands. The damp soil ribbon + bevel shading ground the stones naturally instead. */
   }
 
   /* ---- pollen / petal bokeh drifting over the meadow (Gemini ④·⑥: floating light particles) ---- */
@@ -1920,18 +2276,24 @@ function buildField(tex, opts = {}) {
     pts.frustumCulled = false; pts.renderOrder = 6; pts.visible = full; group.add(pts);
   }
 
-  /* ---- final white door on the hill (cinematic glow) ---- */
+  /* ---- final white door on the hill (cinematic glow, v6: matte weathered paint + surface breakup so it belongs to the dusk light) ---- */
   const DOOR_Z = -36;
   const doorY = terrainH(0, DOOR_Z);
   const doorGroup = new THREE.Group();
   {
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0xfdf8f0, roughness: 0.5, emissive: 0xfff0d8, emissiveIntensity: 0.5 });
-    const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.64, 0.22), frameMat); jambL.position.set(-0.68, 1.32, 0);
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0xfdf8f0, roughness: 0.62, metalness: 0.0, emissive: 0xfff0d8, emissiveIntensity: 0.30, envMapIntensity: 0.30 });
+    addMacroFX(frameMat, {
+      tag: 'field-door-frame', origin: [440, 0], height: 0, freq: 2.2, macro: 0.75, dampFreq: 1.4, damp: 0.6, roughVar: 0.25,
+      tintA: [0.93, 0.94, 0.95], tintB: [1.03, 1.0, 0.95],
+      custom: `float gr = mwFbm(mp.xz * 3.0 + vec2(mp.y * 2.0, 4.0)); diffuseColor.rgb *= 0.90 + 0.16 * gr;`,
+    });
+    const jambL = new THREE.Mesh(roundedBoxGeo(0.16, 2.64, 0.22, 0.022, 2), frameMat); jambL.position.set(-0.68, 1.32, 0);
     const jambR = jambL.clone(); jambR.position.x = 0.68;
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.16, 0.22), frameMat); lintel.position.set(0, 2.6, 0);
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.5, 0.1), new THREE.MeshStandardMaterial({ map: tex.door, roughness: 0.5, color: 0xffffff, emissive: 0xfff2da, emissiveIntensity: 0.55 }));
+    const lintel = new THREE.Mesh(roundedBoxGeo(1.52, 0.16, 0.22, 0.022, 2), frameMat); lintel.position.set(0, 2.6, 0);
+    const panelMat = new THREE.MeshStandardMaterial({ map: tex.door.map, normalMap: tex.door.normal, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.64, color: 0xffffff, emissive: 0xfff2da, emissiveIntensity: 0.36, envMapIntensity: 0.30 });
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.5, 0.1), panelMat);
     panel.position.set(0, 1.25, 0.02);
-    const step = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.16, 1.2), new THREE.MeshStandardMaterial({ color: 0xf5ecdf, roughness: 0.8 }));
+    const step = new THREE.Mesh(roundedBoxGeo(2.2, 0.16, 1.2, 0.025, 2), new THREE.MeshStandardMaterial({ color: 0xe9e0d2, roughness: 0.84, envMapIntensity: 0.12 }));
     step.position.set(0, 0.02, 0.35);
     doorGroup.add(jambL, jambR, lintel, panel, step);
     // dream halo ring
@@ -1969,10 +2331,10 @@ function buildField(tex, opts = {}) {
     { x: 0, z: -56 }, { x: -20, z: 30 }, { x: 25, z: 34 }, { x: -40, z: -18 }, { x: 40, z: -32 },
   ];
 
-  /* ---- lights (v5: soft overcast dusk — low warm sun, cool grey sky fill, no magenta ambient) ---- */
-  const hemi = new THREE.HemisphereLight(0xaeb8c8, 0x555a44, 0.55); group.add(hemi);
-  const amb = new THREE.AmbientLight(0x6a6258, 0.02); group.add(amb);
-  const sun = new THREE.DirectionalLight(0xffe9d2, 2.2);
+  /* ---- lights (v6: clear pastel dusk — low warm sun, cool grey-blue sky fill, brighter & airier than v5) ---- */
+  const hemi = new THREE.HemisphereLight(0xb6c0d0, 0x63684f, 0.68); group.add(hemi);
+  const amb = new THREE.AmbientLight(0x6a6258, 0.05); group.add(amb);
+  const sun = new THREE.DirectionalLight(0xfff2e6, 2.30);
   sun.position.set(-70, 74, 46); group.add(sun);
   const sunT = new THREE.Object3D(); sunT.position.set(0, 0, -12); group.add(sunT); sun.target = sunT;
   /* PCFSoft shadow-mapped dusk sun: arches & lone window walls throw long soft shadows across the grass */
@@ -2032,15 +2394,15 @@ function buildField(tex, opts = {}) {
     observerSpots, observerY: null, // computed per-position from terrain
     boundary: { cx: 0, cz: -6, r: 64 },
     groundY, observerGround: terrainH, sun, envMap: null,
-    fog: { color: 0xa89c90, density: fogDensity, viewDist: 70 },
+    fog: { color: 0xa89c90, density: 0.0100, viewDist: 70 },
     bg: 0xa89c90, exposure: 0.80,
     grade: {
-      contrast: 1.15, sat: 0.74, gain: [1.01, 0.99, 0.98], lift: [0.000, 0.003, 0.008],
-      shadowTint: [-0.012, 0.004, 0.010], highTint: [0.014, 0.010, 0.004],
-      barrel: 0.018, ca: 0.18, grain: 0.028, vignette: 0.40, scan: 0.005,
-      bloom: 0.12, threshold: 1.40, knee: 0.25,
-      halation: 0.05, breath: 0.25, sCurve: 0.16,
-      toe: 0.012, hiDesat: 0.24,
+      contrast: 1.12, sat: 0.82, gain: [1.01, 0.995, 0.985], lift: [0.028, 0.028, 0.030],
+      shadowTint: [0.000, 0.004, 0.012], highTint: [0.012, 0.008, 0.004],
+      barrel: 0.018, ca: 0.16, grain: 0.028, vignette: 0.16, scan: 0.005,
+      bloom: 0.13, threshold: 1.40, knee: 0.25,
+      halation: 0.04, breath: 0.22, sCurve: 0.14,
+      toe: 0.0, hiDesat: 0.22, soft: 0.035, roll: 0.86,
     },
     update,
   };
@@ -2064,6 +2426,9 @@ export function buildAllZones(renderer, opts = {}) {
     iris: createIrisTexture(),
     clock: createClockTexture(),
     door: createDoorTexture(),
+    cardboard: createCardboardTexture(),
+    grimeStreak: createGrimeStreakTexture(),
+    soil: createSoilTexture(),
     exitSign: createExitSignTexture(),
     tape: createTapeTexture(),
     godray: createGodrayTexture(),

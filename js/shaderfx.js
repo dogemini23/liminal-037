@@ -19,6 +19,7 @@ const v3 = (c) => `vec3(${f(c[0])}, ${f(c[1])}, ${f(c[2])})`;
 const MACRO_HEAD = /* glsl */`
 varying vec3 vMWPos;
 varying vec3 vMWNorm;
+varying vec3 vMWLocal;
 vec2 mwPlaneCoords(vec3 p, vec3 n) {
   vec3 an = abs(n);
   if (an.y > 0.5) return p.xz;
@@ -57,7 +58,12 @@ export function addMacroFX(mat, opts = {}) {
     damp: 0.5, dampFreq: 0.19,
     roughVar: 0.22,
     bounceColor: [1.0, 0.85, 0.55], bounce: 0.0, bounceSpan: 1.4,
-    custom: '',               // extra GLSL evaluated inside the macro block (lp, mwN, mwM1, mwM2 available)
+    /* ashlar masonry joints in object-local space (arches & window walls):
+     * { h: course height (m), w: block width (m), joint: seam width (m), depth: seam darkening 0..1, tint: per-block tone variance } */
+    ashlar: null,
+    /* mossy damp contact gradient at the foot of a structure, in local Y (m above mesh base) */
+    groundMoss: null,         // { y0: 0.15, y1: 1.05, dark: 0.35, mossy: 0.5, color: [0.36, 0.44, 0.26] }
+    custom: '',               // extra GLSL evaluated inside the macro block (mwN, mwL, mwM1, mwM2, mp available)
   }, opts);
 
   const ox = o.origin[0], oz = o.origin[1];
@@ -102,6 +108,36 @@ export function addMacroFX(mat, opts = {}) {
     }` : ''}
     diffuseColor.rgb *= mwAO;
     roughnessFactor = clamp(roughnessFactor, 0.045, 1.0);
+    vec3 mwL = vMWLocal;
+    ${o.ashlar ? `{
+      /* — ashlar block courses: staggered joints, per-block tone, bevelled seam edges — */
+      float aH = ${f(o.ashlar.h)}, aW = ${f(o.ashlar.w)}, aJ = ${f(o.ashlar.joint)};
+      float aOx = ${f(o.ashlar.ox || 0.0)}, aOy = ${f(o.ashlar.oy || 0.0)};
+      vec2 ap = vec2(mwL.x + aOx, mwL.y + aOy);
+      float row = floor(ap.y / aH);
+      float fy = fract(ap.y / aH);
+      float stag = mod(row, 2.0) * 0.5 + mwHash(vec2(row, 3.7)) * 0.35;
+      float bx = ap.x / aW + stag;
+      float fx = fract(bx);
+      float dj = min(min(fy, 1.0 - fy) * aH, min(fx, 1.0 - fx) * aW);
+      float seam = smoothstep(0.0, aJ, dj);
+      float joint = 1.0 - seam;
+      diffuseColor.rgb *= mix(1.0, 0.50, joint * ${f(o.ashlar.depth)});
+      float bev = smoothstep(aJ, aJ * 2.2, dj) * (1.0 - smoothstep(aJ * 2.2, aJ * 5.0, dj));
+      diffuseColor.rgb *= 1.0 + 0.10 * bev;
+      float bh = mwHash(vec2(row + 1.3, floor(bx)));
+      diffuseColor.rgb *= 1.0 + (bh - 0.5) * 2.0 * ${f(o.ashlar.tint)};
+      roughnessFactor = clamp(roughnessFactor + joint * 0.22, 0.05, 1.0);
+    }` : ''}
+    ${o.groundMoss ? `{
+      /* — damp/mossy ground contact gradient at the foot of the structure (local Y above mesh base) — */
+      float gmN = mwNoise(vec2(mwL.x * 2.3 + mwL.z * 1.7, 5.0));
+      float gm = 1.0 - smoothstep(${f(o.groundMoss.y0)}, ${f(o.groundMoss.y1)}, mwL.y + (gmN - 0.5) * 0.42);
+      gm = clamp(gm, 0.0, 1.0);
+      diffuseColor.rgb *= mix(1.0, 1.0 - ${f(o.groundMoss.dark)}, gm);
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * ${v3(o.groundMoss.color)} * 1.25, gm * ${f(o.groundMoss.mossy)});
+      roughnessFactor = clamp(roughnessFactor + gm * 0.18, 0.05, 1.0);
+    }` : ''}
     ${o.custom}
   }
   `;
@@ -122,8 +158,18 @@ export function addMacroFX(mat, opts = {}) {
   mat.onBeforeCompile = (shader, renderer) => {
     if (prev) prev.call(mat, shader, renderer);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vMWPos;\nvarying vec3 vMWNorm;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvMWNorm = normalize(mat3(modelMatrix) * objectNormal);');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vMWPos;\nvarying vec3 vMWNorm;\nvarying vec3 vMWLocal;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec4 mwInst = instanceMatrix * vec4(transformed, 1.0);
+          vMWPos = (modelMatrix * mwInst).xyz;
+          vMWNorm = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+          vMWLocal = mwInst.xyz;
+        #else
+          vMWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vMWNorm = normalize(mat3(modelMatrix) * objectNormal);
+          vMWLocal = transformed;
+        #endif`);
     let fs = shader.fragmentShader.replace('#include <common>', `#include <common>\n${MACRO_HEAD}`);
     if (!fs.includes('/*LMK_ROUGH*/')) {
       fs = fs.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n/*LMK_ROUGH*/');

@@ -840,36 +840,166 @@ export function createWetBandTexture() {
 }
 
 /* ============================================================ Props / FX */
+/* aged painted interior door — cream-white paint with hand grime, scuffs, chipped paint & groove shading.
+ * returns a PBR-ish set { map, normal } (normal derived from a paint-relief height canvas) */
 export function createDoorTexture() {
-  const W = 256, H = 512, c = canvas(W, H), g = c.getContext('2d');
+  const W = 384, H = 768, c = canvas(W, H), g = c.getContext('2d');
+  const hc = canvas(W, H), hg = hc.getContext('2d');
   const rng = mulberry32(909);
-  g.fillStyle = '#8f876e'; g.fillRect(0, 0, W, H);
-  g.fillStyle = '#d8d1b9'; g.fillRect(14, 12, W - 28, H - 12);
-  // wood grain
-  for (let i = 0; i < 260; i++) {
-    g.strokeStyle = `rgba(110,100,74,${0.04 + rng() * 0.07})`; g.lineWidth = 1;
-    const x = 18 + rng() * (W - 36);
-    g.beginPath(); g.moveTo(x, 18); g.lineTo(x + (rng() - 0.5) * 8, H - 8); g.stroke();
+  /* --- height canvas (relief: raised panels, recessed grooves, flaked paint) --- */
+  hg.fillStyle = '#8a8a8a'; hg.fillRect(0, 0, W, H);
+  /* stile/rail frame slightly proud */
+  hg.fillStyle = '#a8a8a8'; hg.fillRect(16, 14, W - 32, H - 16);
+  /* base paint */
+  g.fillStyle = '#c9c2ab'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#ddd6bf'; g.fillRect(18, 14, W - 36, H - 14);
+  // wood brush / paint strokes
+  for (let i = 0; i < 320; i++) {
+    g.strokeStyle = `rgba(120,110,82,${0.03 + rng() * 0.06})`; g.lineWidth = 1 + rng() * 1.5;
+    const x = 20 + rng() * (W - 40);
+    g.beginPath(); g.moveTo(x, 20); g.lineTo(x + (rng() - 0.5) * 10, H - 10); g.stroke();
   }
-  const panels = [[38, 44, 78, 176], [142, 44, 78, 176], [38, 250, 78, 220], [142, 250, 78, 220]];
+  /* panel layout scaled to 384x768 */
+  const panels = [[56, 64, 118, 262], [210, 64, 118, 262], [56, 372, 118, 330], [210, 372, 118, 330]];
   for (const [x, y, w, h] of panels) {
-    g.fillStyle = '#cbc3aa'; g.fillRect(x, y, w, h);
-    g.fillStyle = 'rgba(55,46,28,0.45)'; g.fillRect(x, y, w, 5); g.fillRect(x, y, 5, h);
-    g.fillStyle = 'rgba(255,252,232,0.7)'; g.fillRect(x, y + h - 5, w, 5); g.fillRect(x + w - 5, y, 5, h);
-    g.strokeStyle = 'rgba(70,60,38,0.30)'; g.lineWidth = 2; g.strokeRect(x + 8, y + 8, w - 16, h - 16);
+    g.fillStyle = '#cfc7ae'; g.fillRect(x, y, w, h);
+    /* deep groove shadow on top/left, soft catch light bottom/right */
+    g.fillStyle = 'rgba(46,38,22,0.62)'; g.fillRect(x, y, w, 7); g.fillRect(x, y, 7, h);
+    g.fillStyle = 'rgba(255,250,228,0.62)'; g.fillRect(x, y + h - 6, w, 6); g.fillRect(x + w - 6, y, 6, h);
+    g.strokeStyle = 'rgba(66,56,34,0.34)'; g.lineWidth = 3; g.strokeRect(x + 13, y + 13, w - 26, h - 26);
+    hg.fillStyle = '#6a6a6a'; hg.fillRect(x, y, w, 7); hg.fillRect(x, y, 7, h);
+    hg.fillStyle = '#b6b6b6'; hg.fillRect(x, y + h - 6, w, 6); hg.fillRect(x + w - 6, y, 6, h);
   }
-  // handle
-  g.fillStyle = '#9c7e3e'; g.beginPath(); g.arc(212, 286, 11, 0, TAU); g.fill();
-  g.fillStyle = 'rgba(255,238,170,0.8)'; g.beginPath(); g.arc(208, 282, 4, 0, TAU); g.fill();
-  g.fillStyle = '#6e5828'; g.fillRect(206, 288, 12, 22);
-  // grime at bottom
-  const gr = g.createLinearGradient(0, 360, 0, H);
-  gr.addColorStop(0, 'rgba(48,38,20,0)'); gr.addColorStop(1, 'rgba(42,32,14,0.45)');
-  g.fillStyle = gr; g.fillRect(14, 360, W - 28, H - 360);
-  // edge shadows
-  g.fillStyle = 'rgba(30,22,10,0.38)'; g.fillRect(14, 12, 5, H - 12);
-  g.fillStyle = 'rgba(255,252,236,0.42)'; g.fillRect(W - 20, 12, 4, H - 12);
+  /* --- wear: hand grime around the lever, vertical drip streaks, scuffs near the bottom --- */
+  const hand = g.createRadialGradient(318, 430, 4, 318, 430, 95);
+  hand.addColorStop(0, 'rgba(74,62,38,0.34)'); hand.addColorStop(0.55, 'rgba(74,62,38,0.14)'); hand.addColorStop(1, 'rgba(74,62,38,0)');
+  g.fillStyle = hand; g.fillRect(200, 320, 184, 220);
+  for (let i = 0; i < 26; i++) {
+    const x = 24 + rng() * (W - 48), y0 = 30 + rng() * 300, len = 80 + rng() * 360;
+    const gr = g.createLinearGradient(0, y0, 0, y0 + len);
+    const a = 0.06 + rng() * 0.10;
+    gr.addColorStop(0, `rgba(86,72,44,${a})`); gr.addColorStop(1, 'rgba(86,72,44,0)');
+    g.fillStyle = gr; g.fillRect(x, y0, 2 + rng() * 4, len);
+  }
+  /* chipped paint revealing bare wood/paint — more along the bottom & where hands hit */
+  for (let i = 0; i < 46; i++) {
+    const bx = rng() < 0.5 ? 20 + rng() * 40 : W - 60 + rng() * 40;
+    const by = H - 20 - rng() * rng() * 250;
+    const rx = 2 + rng() * 7, ry = 1.5 + rng() * 6;
+    g.fillStyle = `rgba(108,92,62,${0.5 + rng() * 0.35})`;
+    g.beginPath(); g.ellipse(bx, by, rx, ry, rng() * 3.14, 0, TAU); g.fill();
+    g.fillStyle = 'rgba(250,246,230,0.45)';
+    g.beginPath(); g.ellipse(bx - 1, by - 1.2, rx * 0.7, ry * 0.5, 0, 0, TAU); g.fill();
+    hg.fillStyle = '#5a5a5a'; hg.beginPath(); hg.ellipse(bx, by, rx, ry, 0, 0, TAU); hg.fill();
+  }
+  /* a few chips on upper panels & around frame edges */
+  for (let i = 0; i < 28; i++) {
+    const bx = 20 + rng() * (W - 40), by = 20 + rng() * rng() * 300;
+    g.fillStyle = `rgba(112,96,64,${0.35 + rng() * 0.3})`;
+    g.beginPath(); g.ellipse(bx, by, 1.5 + rng() * 4, 1 + rng() * 3, rng() * 3.14, 0, TAU); g.fill();
+  }
+  /* dark scuff shadows around the bottom edge and frame rebate */
+  let gr = g.createLinearGradient(0, H - 170, 0, H);
+  gr.addColorStop(0, 'rgba(46,36,18,0)'); gr.addColorStop(1, 'rgba(40,30,12,0.58)');
+  g.fillStyle = gr; g.fillRect(18, H - 170, W - 36, 156);
+  gr = g.createLinearGradient(0, 14, 0, 110);
+  gr.addColorStop(0, 'rgba(50,40,22,0.36)'); gr.addColorStop(1, 'rgba(50,40,22,0)');
+  g.fillStyle = gr; g.fillRect(18, 14, W - 36, 96);
+  /* lever handle hardware (baked) */
+  g.fillStyle = '#8e7238'; g.beginPath(); g.arc(318, 430, 15, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(255,238,170,0.85)'; g.beginPath(); g.arc(313, 424, 5, 0, TAU); g.fill();
+  g.fillStyle = '#634f24'; g.fillRect(310, 434, 16, 30);
+  g.fillStyle = 'rgba(40,32,14,0.55)'; g.fillRect(318, 440, 10, 5);
+  /* edge shadows & reveal */
+  g.fillStyle = 'rgba(30,22,10,0.46)'; g.fillRect(18, 14, 6, H - 14);
+  g.fillStyle = 'rgba(255,252,236,0.36)'; g.fillRect(W - 25, 14, 5, H - 14);
+  hg.fillStyle = '#4a4a4a'; hg.fillRect(18, 14, 6, H - 14);
+  const normal = createNormalMapFromHeight(hc, 1.9);
+  return { map: toTex(c, { repeat: false, aniso: 8 }), normal };
+}
+
+/* worn corrugated-cardboard box (TV stand) — kraft fibre, packing tape, creased flaps, stains, edge wear */
+export function createCardboardTexture() {
+  const S = 512, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(3361);
+  g.fillStyle = '#9c7a52'; g.fillRect(0, 0, S, S);
+  /* corrugation ribs */
+  for (let y = 0; y < S; y += 4) {
+    g.fillStyle = `rgba(60,42,22,${0.05 + rng() * 0.05})`; g.fillRect(0, y, S, 1.4);
+  }
+  /* fibre mottle */
+  for (let i = 0; i < 5200; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(130,100,64,0.16)' : 'rgba(58,40,20,0.14)';
+    g.fillRect(rng() * S, rng() * S, 1 + rng() * 4, 1 + rng() * 2);
+  }
+  /* water / damp stains */
+  for (let i = 0; i < 9; i++) {
+    const x = rng() * S, y = rng() * S, r = 24 + rng() * 80;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(62,44,24,0.28)'); gr.addColorStop(0.7, 'rgba(70,52,30,0.12)'); gr.addColorStop(1, 'rgba(70,52,30,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  /* box edges (darker fold lines) */
+  g.fillStyle = 'rgba(54,36,18,0.55)'; g.fillRect(0, 0, S, 14); g.fillRect(0, S - 14, S, 14); g.fillRect(0, 0, 14, S); g.fillRect(S - 14, 0, 14, S);
+  g.fillStyle = 'rgba(210,176,124,0.30)'; g.fillRect(0, 14, S, 4); g.fillRect(14, 0, 4, S);
+  /* packing tape strip across the top / face */
+  g.fillStyle = 'rgba(198,170,112,0.55)'; g.fillRect(S * 0.44, 0, S * 0.09, S);
+  g.fillStyle = 'rgba(255,240,196,0.22)'; g.fillRect(S * 0.445, 0, 5, S);
+  g.fillStyle = 'rgba(60,42,20,0.35)'; g.fillRect(S * 0.44, 0, 2, S); g.fillRect(S * 0.53 - 2, 0, 2, S);
+  /* flap seam across the middle */
+  g.fillStyle = 'rgba(46,30,14,0.50)'; g.fillRect(0, S * 0.47, S, 5);
+  g.fillStyle = 'rgba(220,186,132,0.22)'; g.fillRect(0, S * 0.47 + 5, S, 2);
+  /* scuffed corners & torn edge bits */
+  for (let i = 0; i < 30; i++) {
+    const x = rng() * S, y = rng() < 0.5 ? rng() * 30 : S - rng() * 30;
+    g.fillStyle = `rgba(226,200,154,${0.25 + rng() * 0.35})`;
+    g.beginPath(); g.ellipse(x, y, 3 + rng() * 10, 2 + rng() * 4, rng(), 0, TAU); g.fill();
+  }
   return toTex(c, { repeat: false, aniso: 8 });
+}
+
+/* soft vertical grime / dust streak decal that hangs under a wall vent (RGBA, transparent ends) */
+export function createGrimeStreakTexture() {
+  const W = 128, H = 256, c = canvas(W, H), g = c.getContext('2d');
+  const rng = mulberry32(7741);
+  g.clearRect(0, 0, W, H);
+  for (let i = 0; i < 46; i++) {
+    const x = W * (0.12 + rng() * 0.76), w = 2 + rng() * 9;
+    const y0 = rng() * 26, len = H * (0.35 + rng() * 0.6);
+    const gr = g.createLinearGradient(0, y0, 0, y0 + len);
+    const a = 0.10 + rng() * 0.26;
+    gr.addColorStop(0, `rgba(40,32,18,${a})`); gr.addColorStop(0.65, `rgba(44,36,20,${a * 0.5})`); gr.addColorStop(1, 'rgba(44,36,20,0)');
+    g.fillStyle = gr; g.fillRect(x, y0, w, len);
+  }
+  /* denser soot right under the louver */
+  const top = g.createLinearGradient(0, 0, 0, 44);
+  top.addColorStop(0, 'rgba(34,27,15,0.46)'); top.addColorStop(1, 'rgba(34,27,15,0)');
+  g.fillStyle = top; g.fillRect(0, 0, W, 44);
+  /* feathered horizontal ends so the decal never shows a hard edge */
+  const edge = g.createLinearGradient(0, 0, W, 0);
+  edge.addColorStop(0, 'rgba(0,0,0,1)'); edge.addColorStop(0.12, 'rgba(0,0,0,0)'); edge.addColorStop(0.88, 'rgba(0,0,0,0)'); edge.addColorStop(1, 'rgba(0,0,0,1)');
+  g.globalCompositeOperation = 'destination-out'; g.fillStyle = edge; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'source-over';
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* packed earth + moss path bed that the flagstones sit in */
+export function createSoilTexture() {
+  const S = 256, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(5519);
+  g.fillStyle = '#4d4233'; g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 4200; i++) {
+    const v = rng();
+    g.fillStyle = v < 0.4 ? 'rgba(96,86,64,0.22)' : v < 0.72 ? 'rgba(38,32,22,0.26)' : 'rgba(72,86,44,0.20)';
+    g.fillRect(rng() * S, rng() * S, 1 + rng() * 5, 1 + rng() * 3);
+  }
+  for (let i = 0; i < 22; i++) {
+    const x = rng() * S, y = rng() * S, r = 10 + rng() * 34;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, rng() > 0.5 ? 'rgba(74,88,46,0.34)' : 'rgba(34,28,18,0.30)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  return toTex(c, { repeat: true, aniso: 8 });
 }
 
 export function createExitSignTexture() {
@@ -1283,22 +1413,32 @@ export function createSwitchPlateTexture() {
 }
 
 export function createVentGrilleTexture() {
-  /* steel return-air vent louver — 256x128 */
+  /* steel return-air vent louver — 256x128. v6: crisper louver contrast, darker slot depth, bevel highlight on frame */
   const W = 256, H = 128, c = canvas(W, H), g = c.getContext('2d');
-  g.fillStyle = '#a9a48e'; g.fillRect(0, 0, W, H);
-  g.fillStyle = '#1a1a15'; g.fillRect(10, 10, W - 20, H - 20);
+  const rng = mulberry32(6161);
+  g.fillStyle = '#9a9c8f'; g.fillRect(0, 0, W, H);
+  /* slot cavity: deep near-black */
+  g.fillStyle = '#0b0c0a'; g.fillRect(11, 11, W - 22, H - 22);
   for (let i = 0; i < 9; i++) {
-    const y = 14 + i * 12;
-    g.fillStyle = '#8d8873'; g.fillRect(12, y, W - 24, 7);
-    g.fillStyle = 'rgba(240,236,210,0.35)'; g.fillRect(12, y, W - 24, 2);
-    g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(12, y + 7, W - 24, 4);
+    const y = 13 + i * 12;
+    /* louver blade with top highlight, mid tone, and a crisp cast shadow under its lip */
+    g.fillStyle = '#33352f'; g.fillRect(12, y + 8, W - 24, 5);
+    g.fillStyle = '#9aa092'; g.fillRect(12, y, W - 24, 8);
+    g.fillStyle = 'rgba(248,246,226,0.72)'; g.fillRect(12, y, W - 24, 2.4);
+    g.fillStyle = 'rgba(20,22,18,0.85)'; g.fillRect(12, y + 7, W - 24, 2);
   }
-  g.strokeStyle = '#6f6a58'; g.lineWidth = 8; g.strokeRect(4, 4, W - 8, H - 8);
-  for (let i = 0; i < 80; i++) {
-    g.fillStyle = Math.random() > 0.5 ? 'rgba(96,62,26,0.25)' : 'rgba(200,196,170,0.14)';
-    g.fillRect(Math.random() * W, Math.random() * H, 3 + Math.random() * 6, 2);
+  /* frame with bevel: top/left catch light, bottom/right shadow, inner rebate dark line */
+  g.fillStyle = '#7c7e70'; g.fillRect(0, 0, W, 10); g.fillRect(0, 0, 10, H);
+  g.fillStyle = 'rgba(250,246,224,0.55)'; g.fillRect(0, 0, W, 2.5); g.fillRect(0, 0, 2.5, H);
+  g.fillStyle = '#5b5d52'; g.fillRect(0, H - 10, W, 10); g.fillRect(W - 10, 0, 10, H);
+  g.fillStyle = 'rgba(16,16,12,0.8)'; g.fillRect(10, 10, W - 20, 2.5); g.fillRect(10, 10, 2.5, H - 20);
+  g.strokeStyle = 'rgba(28,28,22,0.9)'; g.lineWidth = 2; g.strokeRect(1, 1, W - 2, H - 2);
+  /* dust & rust traces */
+  for (let i = 0; i < 110; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(104,66,24,0.30)' : 'rgba(210,204,176,0.16)';
+    g.fillRect(rng() * W, rng() * H, 3 + rng() * 6, 2);
   }
-  return toTex(c, { repeat: false, aniso: 4 });
+  return toTex(c, { repeat: false, aniso: 8 });
 }
 
 export function createGrateTexture() {
