@@ -1,4 +1,5 @@
-/* textures.js — 100% procedural HTML5 Canvas textures (no external assets, no CDN) */
+/* textures.js — 100% procedural HTML5 Canvas textures (no external assets, no CDN)
+ * Returns albedo textures plus matching bump / roughness maps for PBR-style surfaces. */
 import * as THREE from '../vendor/three.module.js';
 
 export const TAU = Math.PI * 2;
@@ -18,12 +19,11 @@ function canvas(w, h) {
   return c;
 }
 
-function toTex(c, { repeat = true, aniso = 8, nearest = false } = {}) {
+function toTex(c, { repeat = true, aniso = 8, srgb = true } = {}) {
   const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   if (repeat) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
   t.anisotropy = aniso;
-  if (nearest) { t.magFilter = THREE.NearestFilter; }
   t.needsUpdate = true;
   return t;
 }
@@ -40,218 +40,462 @@ function wrapBlob(g, W, H, x, y, r, c0, c1) {
   }
 }
 
-/* ============================================================ ZONE 0 · Lobby */
-/* 512×512 maps to 2.8m wide × 3.0m tall wall (v spans floor→ceiling) */
-export function createWallpaperTexture() {
-  const W = 512, H = 512, c = canvas(W, H), g = c.getContext('2d');
-  const rng = mulberry32(101);
-  const grd = g.createLinearGradient(0, 0, 0, H);
-  grd.addColorStop(0, '#d2bd66'); grd.addColorStop(0.55, '#c9b45e'); grd.addColorStop(1, '#bfa955');
-  g.fillStyle = grd; g.fillRect(0, 0, W, H);
-
-  // vertical wallpaper stripes (16 per tile, seamless)
-  for (let i = 0; i < 16; i++) {
-    const x = i * 32;
-    g.fillStyle = i % 2 ? 'rgba(255,246,180,0.17)' : 'rgba(104,84,26,0.10)';
-    g.fillRect(x, 0, 32, H);
-    g.fillStyle = 'rgba(255,240,160,0.20)'; g.fillRect(x + 15, 0, 2, H);
-    g.fillStyle = 'rgba(90,72,22,0.12)'; g.fillRect(x, 0, 1, H);
+/* soft organic blotch built from a few overlapping blobs */
+function wrapBlotch(g, W, H, rng, x, y, r, colorStop0, colorStop1, n = 5) {
+  for (let i = 0; i < n; i++) {
+    const a = rng() * TAU, d = rng() * r * 0.55;
+    wrapBlob(g, W, H, x + Math.cos(a) * d, y + Math.sin(a) * d, r * (0.5 + rng() * 0.55), colorStop0, colorStop1);
   }
-  // faint damask diamonds
-  for (let yy = 0; yy < 8; yy++) for (let xx = 0; xx < 8; xx++) {
-    const px = xx * 64 + (yy % 2 ? 32 : 0) + 16, py = yy * 64 + 32;
-    g.save(); g.translate(px, py); g.rotate(Math.PI / 4);
-    g.strokeStyle = 'rgba(102,82,30,0.26)'; g.lineWidth = 2; g.strokeRect(-6, -6, 12, 12);
-    g.strokeStyle = 'rgba(255,244,170,0.22)'; g.lineWidth = 1.2; g.strokeRect(-10, -10, 20, 20);
-    g.restore();
-  }
-  // horizontal seam
-  g.fillStyle = 'rgba(80,64,20,0.16)'; g.fillRect(0, 252, W, 2);
-  g.fillStyle = 'rgba(255,244,170,0.10)'; g.fillRect(0, 254, W, 1);
-
-  // damp streaks from below
-  for (let i = 0; i < 16; i++) {
-    const x = 12 + rng() * (W - 80), w = 12 + rng() * 46, top = 150 + rng() * 220;
-    const dg = g.createLinearGradient(0, top, 0, H);
-    dg.addColorStop(0, 'rgba(72,60,22,0)'); dg.addColorStop(1, `rgba(72,60,22,${0.12 + rng() * 0.20})`);
-    g.fillStyle = dg; g.fillRect(x, top, w, H - top);
-  }
-  // mold spots near the skirting
-  for (let i = 0; i < 26; i++) {
-    const x = 6 + rng() * (W - 12), y = 440 + rng() * 44, r = 3 + rng() * 10;
-    wrapBlob(g, W, H, x, y, r, 'rgba(58,48,18,0.55)', 'rgba(58,48,18,0)');
-  }
-  // paper grain
-  for (let i = 0; i < 5200; i++) {
-    g.fillStyle = rng() > 0.5 ? 'rgba(255,246,190,0.05)' : 'rgba(70,56,18,0.06)';
-    g.fillRect(rng() * W, rng() * H, 1 + rng() * 2, 1 + rng() * 2);
-  }
-  // skirting board (bottom)
-  g.fillStyle = '#8a7943'; g.fillRect(0, H - 28, W, 28);
-  g.fillStyle = 'rgba(40,32,10,0.45)'; g.fillRect(0, H - 30, W, 3);
-  g.fillStyle = 'rgba(255,240,170,0.20)'; g.fillRect(0, H - 27, W, 2);
-  g.fillStyle = 'rgba(40,32,10,0.28)'; g.fillRect(0, H - 8, W, 8);
-  // cornice
-  g.fillStyle = 'rgba(70,58,22,0.35)'; g.fillRect(0, 0, W, 10);
-  g.fillStyle = 'rgba(255,244,176,0.16)'; g.fillRect(0, 10, W, 3);
-
-  return toTex(c, { aniso: 16 });
 }
 
-export function createCarpetTexture() {
-  const W = 512, H = 512, c = canvas(W, H), g = c.getContext('2d');
-  const rng = mulberry32(202);
-  g.fillStyle = '#93834a'; g.fillRect(0, 0, W, H);
-  // mottled patches
-  for (let i = 0; i < 26; i++) {
-    const light = rng() > 0.5;
-    wrapBlob(g, W, H, rng() * W, rng() * H, 50 + rng() * 120,
-      light ? 'rgba(190,176,110,0.20)' : 'rgba(48,42,16,0.26)', 'rgba(0,0,0,0)');
-  }
-  // dark wet patches
-  for (let i = 0; i < 7; i++) {
-    wrapBlob(g, W, H, rng() * W, rng() * H, 40 + rng() * 90, 'rgba(34,30,10,0.42)', 'rgba(34,30,10,0)');
-  }
-  // vacuum bands
+/* ============================================================ ZONE 0 · Lobby (Kane Pixels style) */
+/* 1024×1024 maps to 2.8m wide × 3.0m tall wall (v spans floor→ceiling: canvas bottom = floor) */
+function drawWallpaperAlbedo() {
+  const W = 1024, H = 1024, c = canvas(W, H), g = c.getContext('2d');
+  const rng = mulberry32(101);
+  // aged mustard / olive-yellow base, darker toward ceiling & floor
+  const grd = g.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0.00, '#6f6130');
+  grd.addColorStop(0.07, '#8d7c3d');
+  grd.addColorStop(0.22, '#ab984c');
+  grd.addColorStop(0.45, '#b5a253');
+  grd.addColorStop(0.68, '#b19d50');
+  grd.addColorStop(0.86, '#9a8844');
+  grd.addColorStop(0.95, '#83723a');
+  grd.addColorStop(1.00, '#6a5b2e');
+  g.fillStyle = grd; g.fillRect(0, 0, W, H);
+
+  // vertical wallpaper stripes (16 per tile = 17.5cm each, seamless)
+  const SW = W / 16;
   for (let i = 0; i < 16; i++) {
-    g.fillStyle = i % 2 ? 'rgba(255,240,170,0.045)' : 'rgba(50,40,15,0.05)';
-    g.fillRect(i * 32, 0, 32, H);
+    const x = i * SW;
+    g.fillStyle = i % 2 ? 'rgba(255,243,175,0.075)' : 'rgba(52,44,14,0.085)';
+    g.fillRect(x, 0, SW, H);
+    // thin pinstripes at each stripe seam
+    g.fillStyle = 'rgba(255,240,160,0.12)'; g.fillRect(x + 1, 0, 2, H);
+    g.fillStyle = 'rgba(60,50,18,0.16)'; g.fillRect(x + SW - 2, 0, 2, H);
   }
-  // fibres
+
+  // damask motif: leafy diamond medallions, 8 columns × 8 rows
+  const CW = W / 8, CH = H / 8;
+  for (let ry = 0; ry < 8; ry++) for (let rx = 0; rx < 8; rx++) {
+    const px = rx * CW + CW / 2 + (ry % 2 ? CW / 2 : 0), py = ry * CH + CH / 2;
+    g.save(); g.translate(px, py);
+    // outer diamond
+    g.strokeStyle = 'rgba(78,64,22,0.30)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(0, -26); g.lineTo(18, 0); g.lineTo(0, 26); g.lineTo(-18, 0); g.closePath(); g.stroke();
+    // inner solid leaf core
+    g.fillStyle = 'rgba(88,72,26,0.24)';
+    g.beginPath(); g.moveTo(0, -13); g.lineTo(9, 0); g.lineTo(0, 13); g.lineTo(-9, 0); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(255,244,180,0.14)';
+    g.beginPath(); g.ellipse(0, 0, 4, 8, 0, 0, TAU); g.fill();
+    // corner dots
+    g.fillStyle = 'rgba(80,66,24,0.22)';
+    for (const [ox, oy] of [[-CW / 2, -CH / 2], [CW / 2, -CH / 2], [-CW / 2, CH / 2], [CW / 2, CH / 2]]) {
+      g.beginPath(); g.arc(ox, oy, 3.2, 0, TAU); g.fill();
+    }
+    g.restore();
+  }
+  // horizontal paper seam
+  g.fillStyle = 'rgba(56,46,16,0.22)'; g.fillRect(0, 508, W, 3);
+  g.fillStyle = 'rgba(255,244,180,0.10)'; g.fillRect(0, 511, W, 2);
+
+  // water leakage from the ceiling: darker streaks running down
+  for (let i = 0; i < 16; i++) {
+    const x = rng() * W, w = 18 + rng() * 70, bot = 120 + rng() * 300;
+    const dg = g.createLinearGradient(0, 0, 0, bot);
+    dg.addColorStop(0, `rgba(46,38,12,${0.28 + rng() * 0.2})`);
+    dg.addColorStop(0.6, `rgba(58,48,16,${0.14 + rng() * 0.1})`);
+    dg.addColorStop(1, 'rgba(58,48,16,0)');
+    g.fillStyle = dg; g.fillRect(x, 0, w, bot);
+    // tide line
+    g.fillStyle = 'rgba(44,36,10,0.20)'; g.fillRect(x, bot - 2, w, 2);
+  }
+  // damp rising from the baseboard
+  for (let i = 0; i < 16; i++) {
+    const x = 12 + rng() * (W - 120), w = 24 + rng() * 90, top = 700 + rng() * 180;
+    const dg = g.createLinearGradient(0, top, 0, H);
+    dg.addColorStop(0, 'rgba(50,42,14,0)'); dg.addColorStop(1, `rgba(44,36,12,${0.24 + rng() * 0.22})`);
+    g.fillStyle = dg; g.fillRect(x, top, w, H - top);
+  }
+  // big mould blotches near the skirting & corners
+  for (let i = 0; i < 12; i++) {
+    const x = rng() * W, y = 860 + rng() * 110, r = 50 + rng() * 80;
+    wrapBlotch(g, W, H, rng, x, y, r, 'rgba(38,30,10,0.36)', 'rgba(38,30,10,0)', 4);
+  }
+  // fine vertical paper texture (fibres)
   for (let i = 0; i < 9000; i++) {
-    const x = rng() * W, y = rng() * H, len = 3 + rng() * 7, a = (rng() - 0.5) * 1.2;
+    const x = rng() * W, y = rng() * H;
+    g.fillStyle = rng() > 0.5 ? 'rgba(255,244,180,0.045)' : 'rgba(54,44,14,0.055)';
+    g.fillRect(x, y, 1 + rng() * 2, 3 + rng() * 14);
+  }
+
+  // ---- baked contact AO: floor + ceiling ----
+  const aoB = g.createLinearGradient(0, H - 150, 0, H);
+  aoB.addColorStop(0, 'rgba(18,14,4,0)'); aoB.addColorStop(0.72, 'rgba(18,14,4,0.30)'); aoB.addColorStop(1, 'rgba(14,10,2,0.62)');
+  g.fillStyle = aoB; g.fillRect(0, H - 150, W, 150);
+  const aoT = g.createLinearGradient(0, 0, 0, 96);
+  aoT.addColorStop(0, 'rgba(16,12,4,0.55)'); aoT.addColorStop(0.5, 'rgba(16,12,4,0.20)'); aoT.addColorStop(1, 'rgba(16,12,4,0)');
+  g.fillStyle = aoT; g.fillRect(0, 0, W, 96);
+
+  // ---- skirting board (bottom 5.5%) ----
+  const bh = 58;
+  g.fillStyle = '#5f5227'; g.fillRect(0, H - bh, W, bh);
+  g.fillStyle = '#7b6a35'; g.fillRect(0, H - bh, W, 22);
+  g.fillStyle = 'rgba(20,16,4,0.55)'; g.fillRect(0, H - bh - 5, W, 6);
+  g.fillStyle = 'rgba(255,238,160,0.28)'; g.fillRect(0, H - bh + 1, W, 3);
+  g.fillStyle = 'rgba(20,16,4,0.35)'; g.fillRect(0, H - bh + 22, W, 3);
+  g.fillStyle = 'rgba(255,238,160,0.10)'; g.fillRect(0, H - bh + 25, W, 3);
+  g.fillStyle = 'rgba(12,10,2,0.40)'; g.fillRect(0, H - 10, W, 10);
+  // scuffed paint on the board
+  for (let i = 0; i < 60; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(255,240,170,0.10)' : 'rgba(30,24,8,0.22)';
+    g.fillRect(rng() * W, H - bh + rng() * bh, 3 + rng() * 16, 1 + rng() * 2);
+  }
+  // ---- cornice strip at the ceiling ----
+  g.fillStyle = 'rgba(40,32,10,0.55)'; g.fillRect(0, 0, W, 16);
+  g.fillStyle = 'rgba(255,240,160,0.18)'; g.fillRect(0, 16, W, 4);
+  return c;
+}
+
+function drawWallpaperBump() {
+  const S = 512, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(111);
+  g.fillStyle = '#808080'; g.fillRect(0, 0, S, S);
+  // embossed stripes
+  const SW = S / 16;
+  for (let i = 0; i < 16; i++) {
+    g.fillStyle = i % 2 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.08)';
+    g.fillRect(i * SW, 0, SW, S);
+    g.fillStyle = 'rgba(255,255,255,0.16)'; g.fillRect(i * SW + 1, 0, 2, S);
+    g.fillStyle = 'rgba(0,0,0,0.20)'; g.fillRect(i * SW + SW - 2, 0, 2, S);
+  }
+  // embossed damask
+  const CW = S / 8, CH = S / 8;
+  for (let ry = 0; ry < 8; ry++) for (let rx = 0; rx < 8; rx++) {
+    const px = rx * CW + CW / 2 + (ry % 2 ? CW / 2 : 0), py = ry * CH + CH / 2;
+    g.save(); g.translate(px, py);
+    g.strokeStyle = 'rgba(255,255,255,0.32)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(0, -13); g.lineTo(9, 0); g.lineTo(0, 13); g.lineTo(-9, 0); g.closePath(); g.stroke();
+    g.fillStyle = 'rgba(30,30,30,0.35)';
+    g.beginPath(); g.moveTo(0, -6); g.lineTo(4, 0); g.lineTo(0, 6); g.lineTo(-4, 0); g.closePath(); g.fill();
+    g.restore();
+  }
+  // paper grain
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    g.fillRect(rng() * S, rng() * S, 1, 2 + rng() * 5);
+  }
+  // baseboard raised, groove recessed
+  g.fillStyle = '#d2d2d2'; g.fillRect(0, S - 29, S, 29);
+  g.fillStyle = '#1a1a1a'; g.fillRect(0, S - 31, S, 3);
+  g.fillStyle = '#eeeeee'; g.fillRect(0, S - 28, S, 3);
+  g.fillStyle = '#4a4a4a'; g.fillRect(0, S - 18, S, 2);
+  g.fillStyle = '#dcdcdc'; g.fillRect(0, S - 16, S, 2);
+  // ceiling trim
+  g.fillStyle = '#2c2c2c'; g.fillRect(0, 0, S, 8);
+  g.fillStyle = '#c8c8c8'; g.fillRect(0, 8, S, 2);
+  return c;
+}
+
+function drawWallpaperRough() {
+  const S = 512, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(121);
+  // G channel is used by MeshStandardMaterial.roughnessMap; draw grey so G = value.
+  g.fillStyle = 'rgb(0,236,0)'; g.fillRect(0, 0, S, S);
+  // damp stains are glossier
+  for (let i = 0; i < 14; i++) {
+    wrapBlotch(g, S, S, rng, rng() * S, S * (0.6 + rng() * 0.4), 40 + rng() * 90, 'rgb(0,110,0)', 'rgb(0,236,0)', 4);
+  }
+  for (let i = 0; i < 8; i++) {
+    wrapBlotch(g, S, S, rng, rng() * S, rng() * S * 0.3, 30 + rng() * 70, 'rgb(0,150,0)', 'rgb(0,236,0)', 4);
+  }
+  // semi-gloss paint on the skirting & trim
+  g.fillStyle = 'rgb(0,120,0)'; g.fillRect(0, S - 29, S, 29);
+  g.fillStyle = 'rgb(0,90,0)'; g.fillRect(0, S - 8, S, 8);
+  g.fillStyle = 'rgb(0,130,0)'; g.fillRect(0, 0, S, 8);
+  return c;
+}
+
+export function createWallpaperSet() {
+  return {
+    map: toTex(drawWallpaperAlbedo(), { aniso: 16 }),
+    bump: toTex(drawWallpaperBump(), { repeat: true, aniso: 8, srgb: false }),
+    rough: toTex(drawWallpaperRough(), { repeat: true, aniso: 8, srgb: false }),
+  };
+}
+
+/* ---------- damp, worn carpet ---------- */
+export function createCarpetSet() {
+  const S = 1024, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(202);
+  // wet patches shared between albedo / bump / rough
+  const wet = [];
+  for (let i = 0; i < 4; i++) wet.push({ x: rng() * S, y: rng() * S, r: 170 + rng() * 150, seed: Math.floor(rng() * 1e6) });
+
+  // ---- albedo ----
+  g.fillStyle = '#7d6e3c'; g.fillRect(0, 0, S, S);
+  // mottled lighter / darker patches
+  for (let i = 0; i < 30; i++) {
     const light = rng() > 0.45;
-    g.strokeStyle = light ? `rgba(222,206,140,${0.06 + rng() * 0.14})` : `rgba(52,44,16,${0.08 + rng() * 0.16})`;
+    wrapBlotch(g, S, S, rng, rng() * S, rng() * S, 60 + rng() * 150,
+      light ? 'rgba(176,158,94,0.20)' : 'rgba(40,34,12,0.24)', 'rgba(0,0,0,0)', 4);
+  }
+  // wet patches: darker, slightly more saturated mud tone
+  for (const w of wet) {
+    wrapBlob(g, S, S, w.x, w.y, w.r, 'rgba(38,32,12,0.26)', 'rgba(38,32,12,0)');
+    wrapBlob(g, S, S, w.x + w.r * 0.25, w.y - w.r * 0.15, w.r * 0.6, 'rgba(28,24,8,0.16)', 'rgba(28,24,8,0)');
+  }
+  // vacuum cleaner bands
+  for (let i = 0; i < 24; i++) {
+    g.fillStyle = i % 2 ? 'rgba(255,238,160,0.035)' : 'rgba(46,38,12,0.045)';
+    g.fillRect(i * (S / 24), 0, S / 24, S);
+  }
+  // carpet fibres
+  for (let i = 0; i < 16000; i++) {
+    const x = rng() * S, y = rng() * S, len = 4 + rng() * 10, a = (rng() - 0.5) * 1.2;
+    const light = rng() > 0.45;
+    g.strokeStyle = light ? `rgba(214,196,128,${0.05 + rng() * 0.12})` : `rgba(46,38,12,${0.07 + rng() * 0.15})`;
     g.lineWidth = 1;
     g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a) * len, y + Math.cos(a) * len); g.stroke();
   }
-  // fine noise
-  for (let i = 0; i < 3500; i++) {
-    g.fillStyle = rng() > 0.5 ? 'rgba(230,214,150,0.05)' : 'rgba(40,34,12,0.06)';
-    g.fillRect(rng() * W, rng() * H, 2, 1);
+  for (let i = 0; i < 6000; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(224,208,146,0.05)' : 'rgba(34,28,10,0.06)';
+    g.fillRect(rng() * S, rng() * S, 2, 1);
   }
-  return toTex(c, { aniso: 16 });
+  // dusty traffic wear near seams
+  const seam = g.createLinearGradient(0, 0, S, 0);
+  seam.addColorStop(0, 'rgba(30,24,8,0.0)'); seam.addColorStop(0.5, 'rgba(30,24,8,0.10)'); seam.addColorStop(1, 'rgba(30,24,8,0.0)');
+  g.fillStyle = seam; g.fillRect(0, 0, S, S);
+  const map = toTex(c, { aniso: 16 });
+
+  // ---- bump (512) ----
+  const BS = 512, bc = canvas(BS, BS), bg = bc.getContext('2d');
+  const brng = mulberry32(212);
+  bg.fillStyle = '#808080'; bg.fillRect(0, 0, BS, BS);
+  for (let i = 0; i < 14000; i++) {
+    const x = brng() * BS, y = brng() * BS, a = (brng() - 0.5) * 1.4, len = 2 + brng() * 6;
+    bg.strokeStyle = brng() > 0.5 ? 'rgba(255,255,255,0.20)' : 'rgba(0,0,0,0.20)';
+    bg.lineWidth = 1;
+    bg.beginPath(); bg.moveTo(x, y); bg.lineTo(x + Math.sin(a) * len, y + Math.cos(a) * len); bg.stroke();
+  }
+  for (const w of wet) { // matted-down fibres in wet areas
+    const r2 = mulberry32(w.seed + 3);
+    wrapBlotch(bg, BS, BS, r2, w.x / 2, w.y / 2, w.r / 2, 'rgba(128,128,128,0.85)', 'rgba(128,128,128,0)', 6);
+  }
+  const bump = toTex(bc, { aniso: 8, srgb: false });
+
+  // ---- roughness (512): dry 0.95, wet pools 0.18 ----
+  const rc = canvas(BS, BS), rg = rc.getContext('2d');
+  const rrng = mulberry32(222);
+  rg.fillStyle = 'rgb(0,240,0)'; rg.fillRect(0, 0, BS, BS);
+  for (const w of wet) {
+    wrapBlob(rg, BS, BS, w.x / 2, w.y / 2, w.r / 2, 'rgb(0,110,0)', 'rgb(0,240,0)');
+    wrapBlob(rg, BS, BS, w.x / 2 + w.r * 0.12, w.y / 2 - w.r * 0.07, w.r / 3, 'rgb(0,80,0)', 'rgb(0,110,0)');
+  }
+  for (let i = 0; i < 120; i++) {
+    wrapBlob(rg, BS, BS, rrng() * BS, rrng() * BS, 10 + rrng() * 34, 'rgba(0,190,0,0.35)', 'rgba(0,240,0,0)');
+  }
+  const rough = toTex(rc, { aniso: 8, srgb: false });
+  return { map, bump, rough };
 }
 
-export function createCeilingTexture() {
-  const W = 512, H = 512, c = canvas(W, H), g = c.getContext('2d');
+/* ---------- acoustic tile ceiling with dark T-bar grid ---------- */
+export function createCeilingSet() {
+  const W = 1024, H = 1024, c = canvas(W, H), g = c.getContext('2d');
   const rng = mulberry32(303);
-  // 2×2 acoustic tiles (each 1.2m → texture covers 2.4m)
+  // dark metal T-bar grid first (2×2 tiles of 512)
+  g.fillStyle = '#4a4430'; g.fillRect(0, 0, W, H);
   for (let ty = 0; ty < 2; ty++) for (let tx = 0; tx < 2; tx++) {
-    const x0 = tx * 256, y0 = ty * 256;
-    const v = 200 + Math.floor(rng() * 14);
-    g.fillStyle = `rgb(${v + 3},${v - 2},${v - 34})`;
-    g.fillRect(x0 + 4, y0 + 4, 248, 248);
-    // speckled fissures
-    for (let i = 0; i < 900; i++) {
-      const px = x0 + 8 + rng() * 240, py = y0 + 8 + rng() * 240;
-      g.fillStyle = rng() > 0.4 ? 'rgba(92,86,58,0.30)' : 'rgba(244,240,214,0.22)';
-      g.fillRect(px, py, 1 + rng() * 2.5, 1 + rng() * 1.5);
+    const x0 = tx * 512, y0 = ty * 512;
+    // tile body slightly inset from the grid rail
+    const v = 172 + Math.floor(rng() * 14);
+    g.fillStyle = `rgb(${v},${v - 6},${v - 44})`;
+    g.fillRect(x0 + 9, y0 + 9, 494, 494);
+    // fibrous fissures
+    for (let i = 0; i < 2600; i++) {
+      const px = x0 + 12 + rng() * 488, py = y0 + 12 + rng() * 488;
+      g.fillStyle = rng() > 0.42 ? 'rgba(74,66,40,0.34)' : 'rgba(238,230,190,0.20)';
+      g.fillRect(px, py, 1 + rng() * 3, 1 + rng() * 1.6);
     }
-    // pinholes
-    for (let yy = 20; yy < 240; yy += 16) for (let xx = 20; xx < 240; xx += 16) {
-      g.fillStyle = 'rgba(80,74,48,0.25)';
-      g.fillRect(x0 + xx + (rng() - 0.5) * 2, y0 + yy + (rng() - 0.5) * 2, 2, 2);
+    // pinhole perforations in a grid
+    for (let yy = 26; yy < 490; yy += 18) for (let xx = 26; xx < 490; xx += 18) {
+      const jx = (rng() - 0.5) * 2, jy = (rng() - 0.5) * 2;
+      g.fillStyle = 'rgba(52,46,26,0.42)';
+      g.fillRect(x0 + xx + jx, y0 + yy + jy, 3, 3);
+      g.fillStyle = 'rgba(240,232,190,0.14)';
+      g.fillRect(x0 + xx + jx, y0 + yy + jy + 3, 3, 1);
     }
-    // yellowed stain
-    if (rng() > 0.3) wrapBlob(g, W, H, x0 + rng() * 256, y0 + rng() * 256, 40 + rng() * 50, 'rgba(150,128,60,0.22)', 'rgba(150,128,60,0)');
-    // bevel
-    g.fillStyle = 'rgba(255,250,220,0.25)'; g.fillRect(x0 + 4, y0 + 4, 248, 3); g.fillRect(x0 + 4, y0 + 4, 3, 248);
-    g.fillStyle = 'rgba(60,54,30,0.25)'; g.fillRect(x0 + 4, y0 + 249, 248, 3); g.fillRect(x0 + 249, y0 + 4, 3, 248);
+    // yellowed water stains
+    for (let k = 0; k < 2; k++) {
+      if (rng() > 0.35) wrapBlob(g, W, H, x0 + 110 + rng() * 290, y0 + 110 + rng() * 290, 70 + rng() * 80, 'rgba(128,104,42,0.30)', 'rgba(128,104,42,0)');
+    }
+    // tile bevel: shadow under the grid rail
+    g.fillStyle = 'rgba(24,20,8,0.55)'; g.fillRect(x0 + 9, y0 + 9, 494, 6); g.fillRect(x0 + 9, y0 + 9, 6, 494);
+    g.fillStyle = 'rgba(250,242,200,0.16)'; g.fillRect(x0 + 9, y0 + 497, 494, 6); g.fillRect(x0 + 497, y0 + 9, 6, 494);
   }
-  // grid rails
-  g.fillStyle = '#8b8463';
-  g.fillRect(0, 0, W, 6); g.fillRect(0, 0, 6, H);
-  g.fillRect(250, 0, 6, H); g.fillRect(0, 250, W, 6);
-  g.fillRect(0, 508, W, 4); g.fillRect(506, 0, 4, H);
-  g.fillStyle = 'rgba(255,250,220,0.28)'; g.fillRect(0, 6, W, 2); g.fillRect(6, 0, 2, H);
-  g.fillRect(250, 6, 2, H); g.fillRect(6, 250, W - 6, 2);
-  // rust spots on the rails
-  for (let i = 0; i < 40; i++) {
-    wrapBlob(g, W, H, rng() * W, rng() * H, 3 + rng() * 7, 'rgba(110,80,30,0.5)', 'rgba(110,80,30,0)');
+  // T-bar rails: dark with a soft top highlight
+  g.fillStyle = '#3b3624';
+  g.fillRect(0, 0, W, 10); g.fillRect(0, 0, 10, H);
+  g.fillRect(506, 0, 10, H); g.fillRect(0, 506, W, 10);
+  g.fillStyle = 'rgba(214,204,160,0.32)';
+  g.fillRect(0, 2, W, 2); g.fillRect(2, 0, 2, H);
+  g.fillRect(508, 0, 2, H); g.fillRect(0, 508, W, 2);
+  g.fillStyle = 'rgba(0,0,0,0.5)';
+  g.fillRect(0, 8, W, 2); g.fillRect(8, 0, 2, H);
+  g.fillRect(514, 0, 2, H); g.fillRect(0, 514, W, 2);
+  // rust
+  for (let i = 0; i < 70; i++) {
+    wrapBlob(g, W, H, rng() * W, rng() * H, 3 + rng() * 8, 'rgba(112,74,26,0.55)', 'rgba(112,74,26,0)');
   }
-  return toTex(c, { aniso: 16 });
+  const map = toTex(c, { aniso: 16 });
+
+  // bump 512: rails raised, tile face pitted
+  const BS = 512, bc = canvas(BS, BS), bg = bc.getContext('2d');
+  const brng = mulberry32(313);
+  bg.fillStyle = '#5a5a5a'; bg.fillRect(0, 0, BS, BS);
+  for (let ty = 0; ty < 2; ty++) for (let tx = 0; tx < 2; tx++) {
+    bg.fillStyle = '#868686'; bg.fillRect(tx * 256 + 5, ty * 256 + 5, 246, 246);
+    bg.fillStyle = '#343434'; bg.fillRect(tx * 256 + 5, ty * 256 + 5, 246, 5); bg.fillRect(tx * 256 + 5, ty * 256 + 5, 5, 246);
+    for (let i = 0; i < 1600; i++) {
+      bg.fillStyle = brng() > 0.5 ? 'rgba(200,200,200,0.28)' : 'rgba(30,30,30,0.32)';
+      bg.fillRect(tx * 256 + 8 + brng() * 500, ty * 256 + 8 + brng() * 500, 1.5, 1.5);
+    }
+  }
+  bg.fillStyle = '#f0f0f0';
+  bg.fillRect(0, 0, BS, 6); bg.fillRect(0, 0, 6, BS);
+  bg.fillRect(253, 0, 6, BS); bg.fillRect(0, 253, BS, 6);
+  const bump = toTex(bc, { aniso: 8, srgb: false });
+  return { map, bump };
 }
 
-/* ============================================================ ZONE 1 · Poolrooms mosaic */
-function drawMosaic(g, size, n, palette, groutColor, seed, opts = {}) {
+/* ============================================================ ZONE 1 · Poolrooms ceramic tile */
+function makeTileSet({ size = 1024, n = 12, palette, grout, seed, gap = 3, dirt = 10, accent = null, accentChance = 0.02, groutRough = 205, tileRough = [24, 78] }) {
   const rng = mulberry32(seed);
-  g.fillStyle = groutColor; g.fillRect(0, 0, size, size);
+  const t = size / n;
+
+  /* ---------- albedo ---------- */
+  const c = canvas(size, size), g = c.getContext('2d');
+  g.fillStyle = grout; g.fillRect(0, 0, size, size);
   const total = palette.reduce((a, p) => a + p[1], 0);
-  const t = size / n, gap = opts.gap ?? 2.2;
-  const accents = opts.accents || [];
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     let col;
-    if (accents.length && rng() < (opts.accentChance ?? 0.02)) {
-      col = accents[Math.floor(rng() * accents.length)];
-    } else {
+    if (accent && rng() < accentChance) col = accent[Math.floor(rng() * accent.length)];
+    else {
       let r = rng() * total; col = palette[0][0];
       for (const p of palette) { r -= p[1]; if (r <= 0) { col = p[0]; break; } }
     }
-    const px = x * t + gap * 0.5 + (opts.jitter ? (rng() - 0.5) * opts.jitter : 0);
-    const py = y * t + gap * 0.5 + (opts.jitter ? (rng() - 0.5) * opts.jitter : 0);
-    const w = t - gap, h = t - gap;
-    // tile body with top-lit gradient
-    const lg = g.createLinearGradient(0, py, 0, py + h);
-    lg.addColorStop(0, col); lg.addColorStop(1, col);
+    const px = x * t + gap / 2, py = y * t + gap / 2, w = t - gap, h = t - gap;
+    // slight per-tile tint
+    const dv = Math.floor((rng() - 0.5) * 10);
+    g.fillStyle = col; g.fillRect(px, py, w, h);
+    // glazed gradient (lighter top-left, deeper bottom-right) — kept gentle so tiles read square
+    const lg = g.createLinearGradient(px, py, px + w, py + h);
+    lg.addColorStop(0, `rgba(255,255,255,${0.13 + rng() * 0.06})`);
+    lg.addColorStop(0.5, 'rgba(255,255,255,0)');
+    lg.addColorStop(1, `rgba(8,52,64,${0.07 + rng() * 0.05})`);
     g.fillStyle = lg; g.fillRect(px, py, w, h);
-    // shading
-    g.fillStyle = `rgba(255,255,255,${0.05 + rng() * 0.12})`; g.fillRect(px, py, w, h * 0.42);
-    g.fillStyle = `rgba(10,60,70,${0.04 + rng() * 0.10})`; g.fillRect(px, py + h * 0.62, w, h * 0.38);
-    // glaze glint
-    g.fillStyle = 'rgba(255,255,255,0.42)';
-    g.fillRect(px + w * 0.10, py + h * 0.12, w * 0.30, Math.max(1, h * 0.07));
-    // edge shadow
-    g.strokeStyle = 'rgba(20,70,80,0.18)'; g.lineWidth = 1; g.strokeRect(px + 0.5, py + 0.5, w - 1, h - 1);
-  }
-  if (opts.dirt) {
-    for (let i = 0; i < opts.dirt; i++) {
-      wrapBlob(g, size, size, rng() * size, rng() * size, 30 + rng() * 70, 'rgba(60,90,90,0.14)', 'rgba(60,90,90,0)');
+    if (dv !== 0) { g.fillStyle = dv > 0 ? `rgba(255,255,255,${dv / 120})` : `rgba(0,40,50,${-dv / 140})`; g.fillRect(px, py, w, h); }
+    // soft specular sheen band
+    const sh = g.createLinearGradient(px, py, px + w * 0.7, py + h * 0.7);
+    sh.addColorStop(0, 'rgba(255,255,255,0.10)'); sh.addColorStop(0.32, 'rgba(255,255,255,0)');
+    g.fillStyle = sh; g.fillRect(px, py, w, h);
+    // bevel: light top/left, dark bottom/right
+    g.fillStyle = 'rgba(255,255,255,0.30)'; g.fillRect(px, py, w, 1.4); g.fillRect(px, py, 1.4, h);
+    g.fillStyle = 'rgba(14,66,78,0.30)'; g.fillRect(px, py + h - 1.4, w, 1.4); g.fillRect(px + w - 1.4, py, 1.4, h);
+    // occasional chips / wear
+    if (rng() < 0.16) {
+      const cx = px + rng() * w, cy = py + rng() * h;
+      g.fillStyle = 'rgba(40,86,92,0.22)';
+      g.beginPath(); g.arc(cx, cy, 1.5 + rng() * 3.5, 0, TAU); g.fill();
+    }
+    // hairline cracks on a few tiles
+    if (rng() < 0.05) {
+      g.strokeStyle = 'rgba(30,76,84,0.35)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(px + rng() * w, py); g.lineTo(px + rng() * w, py + h); g.stroke();
     }
   }
+  // grime / mineral stains
+  for (let i = 0; i < dirt; i++) {
+    wrapBlotch(g, size, size, rng, rng() * size, rng() * size, 50 + rng() * 110, 'rgba(42,86,92,0.13)', 'rgba(42,86,92,0)', 4);
+  }
+  // subtle mineral drips
+  for (let i = 0; i < 14; i++) {
+    const x = rng() * size, w = 6 + rng() * 18, top = rng() * size * 0.5, len = 60 + rng() * 200;
+    const dg = g.createLinearGradient(0, top, 0, top + len);
+    dg.addColorStop(0, 'rgba(70,120,120,0.0)'); dg.addColorStop(0.3, `rgba(70,120,120,${0.06 + rng() * 0.08})`); dg.addColorStop(1, 'rgba(70,120,120,0)');
+    g.fillStyle = dg; g.fillRect(x, top, w, len);
+  }
+  const map = toTex(c, { aniso: 16 });
+
+  /* ---------- bump (512): grout recessed, tile domed & beveled ---------- */
+  const BS = 512, bt = BS / n;
+  const bc = canvas(BS, BS), bg = bc.getContext('2d');
+  const brng = mulberry32(seed + 5);
+  bg.fillStyle = '#1e1e1e'; bg.fillRect(0, 0, BS, BS);   // deep grout
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const px = x * bt + gap * 0.5 * (BS / size), py = y * bt + gap * 0.5 * (BS / size);
+    const w = bt - gap * (BS / size), h = bt - gap * (BS / size);
+    // domed tile face
+    const dg = bg.createLinearGradient(px, py, px + w, py + h);
+    dg.addColorStop(0, '#d8d8d8'); dg.addColorStop(0.5, '#c4c4c4'); dg.addColorStop(1, '#a8a8a8');
+    bg.fillStyle = dg; bg.fillRect(px, py, w, h);
+    bg.fillStyle = 'rgba(255,255,255,0.35)'; bg.fillRect(px, py, w, 2); bg.fillRect(px, py, 2, h);
+    bg.fillStyle = 'rgba(0,0,0,0.35)'; bg.fillRect(px, py + h - 2, w, 2); bg.fillRect(px + w - 2, py, 2, h);
+    // glaze unevenness
+    for (let i = 0; i < 10; i++) {
+      bg.fillStyle = brng() > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.08)';
+      bg.fillRect(px + brng() * w, py + brng() * h, 6 + brng() * 18, 4 + brng() * 10);
+    }
+  }
+  // grout grit
+  for (let i = 0; i < 3000; i++) {
+    bg.fillStyle = brng() > 0.5 ? 'rgba(120,120,120,0.25)' : 'rgba(0,0,0,0.25)';
+    bg.fillRect(brng() * BS, brng() * BS, 2, 2);
+  }
+  const bump = toTex(bc, { aniso: 8, srgb: false });
+
+  /* ---------- roughness (512): glossy wet glaze, rough grout ---------- */
+  const rc = canvas(BS, BS), rg = rc.getContext('2d');
+  const rrng = mulberry32(seed + 9);
+  const g0 = Math.round(groutRough * 1.0);
+  rg.fillStyle = `rgb(0,${g0},0)`; rg.fillRect(0, 0, BS, BS);
+  const tr0 = tileRough[0], tr1 = tileRough[1];
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const px = x * bt + gap * 0.5 * (BS / size), py = y * bt + gap * 0.5 * (BS / size);
+    const w = bt - gap * (BS / size), h = bt - gap * (BS / size);
+    // each tile slightly different gloss
+    const v = Math.round(tr0 + rrng() * (tr1 - tr0));
+    rg.fillStyle = `rgb(0,${v},0)`; rg.fillRect(px, py, w, h);
+    // wet film streaks: very smooth
+    const wg = rg.createLinearGradient(px, py, px + w, py + h);
+    wg.addColorStop(0, `rgba(0,${Math.max(8, v - 20)},0,0.55)`); wg.addColorStop(0.6, 'rgba(0,0,0,0)');
+    rg.fillStyle = wg; rg.fillRect(px, py, w, h);
+  }
+  const rough = toTex(rc, { aniso: 8, srgb: false });
+  return { map, bump, rough };
 }
 
-const WALL_PALETTE = [
-  ['#9fe3d6', 20], ['#86d6dd', 20], ['#96d6f0', 16], ['#f2fbf8', 18],
-  ['#b4ecdc', 12], ['#55b9bf', 7], ['#f3ecd8', 4], ['#6bcbd1', 3],
-];
-const FLOOR_PALETTE = [
-  ['#e8f6f3', 24], ['#b3e4e1', 24], ['#c5ece4', 18], ['#a6def0', 16], ['#8fd0dd', 12], ['#6fbfcc', 6],
-];
-const CEIL_PALETTE = [
-  ['#f6f3e8', 36], ['#ece9db', 28], ['#dfe8e2', 18], ['#d2e4e4', 10], ['#f6ecd2', 8],
-];
-const COL_PALETTE = [
-  ['#fbfbf4', 30], ['#eef6f2', 30], ['#d6ebe8', 22], ['#bfe0e4', 12], ['#a9d5da', 6],
-];
+const WALL_PALETTE = [['#e6f5f2', 22], ['#d2eeed', 20], ['#c3e8ec', 18], ['#b3e0e9', 14], ['#a2d8e4', 10], ['#f2fbf8', 10], ['#8fd0dd', 6]];
+const FLOOR_PALETTE = [['#d7f0ef', 22], ['#b9e5e6', 22], ['#a6dde2', 18], ['#95d5de', 16], ['#e6f7f4', 12], ['#84ccd9', 10]];
+const CEIL_PALETTE = [['#f6f4ea', 34], ['#eceadc', 28], ['#e2ece7', 18], ['#d8e9e8', 12], ['#f3ecd6', 8]];
+const COL_PALETTE = [['#f6faf6', 30], ['#e8f4f1', 28], ['#d6edeb', 22], ['#c2e4e8', 12], ['#aedae0', 8]];
 
-export function createPoolWallTexture() {
-  const c = canvas(512, 512), g = c.getContext('2d');
-  drawMosaic(g, 512, 16, WALL_PALETTE, '#e8f3ef', 411, {
-    accents: ['#f6bccb', '#ffe4a3', '#ffffff'], accentChance: 0.022, dirt: 8,
-  });
-  return toTex(c, { aniso: 16 });
+export function createPoolWallSet() {
+  return makeTileSet({ size: 1024, n: 12, palette: WALL_PALETTE, grout: '#8faeae', seed: 411, gap: 5, dirt: 10, accent: ['#d9ecea', '#f0e9da', '#ffffff'], accentChance: 0.007, tileRough: [20, 70] });
 }
-export function createPoolFloorTexture() {
-  const c = canvas(512, 512), g = c.getContext('2d');
-  drawMosaic(g, 512, 20, FLOOR_PALETTE, '#d7e8e4', 422, { gap: 2.0 });
-  // soft depth tint so the pool floor reads cooler
-  const gr = g.createLinearGradient(0, 0, 0, 512);
-  gr.addColorStop(0, 'rgba(60,150,165,0.06)'); gr.addColorStop(1, 'rgba(30,110,130,0.16)');
-  g.fillStyle = gr; g.fillRect(0, 0, 512, 512);
-  return toTex(c, { aniso: 16 });
+export function createPoolFloorSet() {
+  const s = makeTileSet({ size: 1024, n: 12, palette: FLOOR_PALETTE, grout: '#86a6a8', seed: 422, gap: 5, dirt: 10, tileRough: [18, 60] });
+  return s;
 }
-export function createPoolCeilingTexture() {
-  const c = canvas(512, 512), g = c.getContext('2d');
-  drawMosaic(g, 512, 12, CEIL_PALETTE, '#e3ede7', 433, { gap: 2.4, dirt: 6 });
-  return toTex(c, { aniso: 8 });
+export function createPoolCeilingSet() {
+  return makeTileSet({ size: 1024, n: 8, palette: CEIL_PALETTE, grout: '#b6c8c4', seed: 433, gap: 5, dirt: 8, tileRough: [90, 150], groutRough: 220 });
 }
-export function createPoolColumnTexture() {
-  const c = canvas(512, 512), g = c.getContext('2d');
-  drawMosaic(g, 512, 10, COL_PALETTE, '#dcebe8', 444, { gap: 2.4, accents: ['#b3e2e2', '#f6d3dc'], accentChance: 0.03 });
-  return toTex(c, { aniso: 8 });
+export function createPoolColumnSet() {
+  return makeTileSet({ size: 1024, n: 8, palette: COL_PALETTE, grout: '#97b3b2', seed: 444, gap: 5, dirt: 8, accent: ['#a9dfe6', '#e6e0ea'], accentChance: 0.010, tileRough: [20, 62] });
 }
 
+/* caustic web texture — animated by the caustic shader (sampled with scrolling transforms) */
 export function createCausticTexture() {
   const N = 256, c = canvas(N, N), g = c.getContext('2d');
   const img = g.createImageData(N, N), d = img.data;
@@ -263,69 +507,86 @@ export function createCausticTexture() {
     cc += Math.pow(Math.max(0, 1 - Math.abs(s2) / 2.3), 10) * 1.1;
     cc = Math.min(1, cc);
     const i = (y * N + x) * 4;
-    d[i] = 255 * cc * 0.70; d[i + 1] = 255 * cc; d[i + 2] = 255 * cc * 0.92; d[i + 3] = 255;
+    d[i] = 255 * cc * 0.6; d[i + 1] = 255 * cc; d[i + 2] = 255 * cc * 0.9; d[i + 3] = 255;
   }
   g.putImageData(img, 0, 0);
-  return toTex(c, { aniso: 8 });
+  return toTex(c, { aniso: 4, srgb: false });
 }
 
 /* ============================================================ ZONE 2 · Dream field */
-export function createGrassTexture() {
-  const W = 512, H = 512, c = canvas(W, H), g = c.getContext('2d');
+export function createGrassSet() {
+  const W = 1024, H = 1024, c = canvas(W, H), g = c.getContext('2d');
   const rng = mulberry32(505);
-  g.fillStyle = '#85c083'; g.fillRect(0, 0, W, H);
-  for (let i = 0; i < 26; i++) {
-    const light = rng() > 0.45;
-    wrapBlob(g, W, H, rng() * W, rng() * H, 50 + rng() * 130,
-      light ? 'rgba(190,230,158,0.34)' : 'rgba(54,126,92,0.26)', 'rgba(0,0,0,0)');
+  // deep dreamy green base
+  g.fillStyle = '#639f78'; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 34; i++) {
+    const light = rng() > 0.42;
+    wrapBlotch(g, W, H, rng, rng() * W, rng() * H, 60 + rng() * 170,
+      light ? 'rgba(158,210,150,0.24)' : 'rgba(30,92,78,0.28)', 'rgba(0,0,0,0)', 4);
   }
-  // soft pastel flower washes
-  for (let i = 0; i < 8; i++) {
-    wrapBlob(g, W, H, rng() * W, rng() * H, 40 + rng() * 70, 'rgba(250,220,236,0.16)', 'rgba(250,220,236,0)');
+  // pastel washes of wildflowers far below
+  for (let i = 0; i < 10; i++) {
+    wrapBlob(g, W, H, rng() * W, rng() * H, 50 + rng() * 90, 'rgba(250,214,234,0.16)', 'rgba(250,214,234,0)');
+    wrapBlob(g, W, H, rng() * W, rng() * H, 50 + rng() * 90, 'rgba(255,240,190,0.14)', 'rgba(255,240,190,0)');
   }
-  // blades
-  for (let i = 0; i < 7000; i++) {
-    const x = rng() * W, y = rng() * H, len = 5 + rng() * 10, a = (rng() - 0.5) * 0.9;
-    const cols = ['rgba(110,170,110,0.35)', 'rgba(170,216,150,0.35)', 'rgba(196,232,176,0.30)', 'rgba(84,146,100,0.30)'];
+  // dense grass blades
+  for (let i = 0; i < 15000; i++) {
+    const x = rng() * W, y = rng() * H, len = 7 + rng() * 14, a = (rng() - 0.5) * 0.9;
+    const cols = ['rgba(92,158,110,0.42)', 'rgba(140,196,142,0.42)', 'rgba(176,220,164,0.38)', 'rgba(66,130,98,0.40)', 'rgba(120,184,150,0.36)'];
     g.strokeStyle = cols[Math.floor(rng() * cols.length)];
-    g.lineWidth = 1 + rng() * 1.4;
+    g.lineWidth = 1 + rng() * 1.8;
     g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.sin(a) * len * 0.5, y - len * 0.5, x + Math.sin(a) * len, y - len); g.stroke();
   }
   // tiny flowers
-  const petals = ['#fff8dc', '#ffd6e6', '#ffeaa6', '#d9e6ff'];
-  for (let i = 0; i < 140; i++) {
-    const x = rng() * W, y = rng() * H, r = 1.4 + rng() * 2.2;
+  const petals = ['#fff8dc', '#ffd6e6', '#ffeaa6', '#d9e6ff', '#ffffff', '#ffc8d8'];
+  for (let i = 0; i < 240; i++) {
+    const x = rng() * W, y = rng() * H, r = 1.8 + rng() * 3.0;
     g.fillStyle = petals[Math.floor(rng() * petals.length)];
     for (let k = 0; k < 5; k++) { const a = k * TAU / 5; g.beginPath(); g.arc(x + Math.cos(a) * r, y + Math.sin(a) * r, r * 0.8, 0, TAU); g.fill(); }
-    g.fillStyle = '#f5c95e'; g.beginPath(); g.arc(x, y, r * 0.55, 0, TAU); g.fill();
+    g.fillStyle = '#f5c95e'; g.beginPath(); g.arc(x, y, r * 0.5, 0, TAU); g.fill();
   }
-  return toTex(c, { aniso: 16 });
+  const map = toTex(c, { aniso: 16 });
+
+  // bump 512
+  const BS = 512, bc = canvas(BS, BS), bg = bc.getContext('2d');
+  const brng = mulberry32(515);
+  bg.fillStyle = '#808080'; bg.fillRect(0, 0, BS, BS);
+  for (let i = 0; i < 12000; i++) {
+    const x = brng() * BS, y = brng() * BS, len = 3 + brng() * 8, a = (brng() - 0.5) * 0.9;
+    bg.strokeStyle = brng() > 0.45 ? 'rgba(255,255,255,0.26)' : 'rgba(0,0,0,0.26)';
+    bg.lineWidth = 1.2;
+    bg.beginPath(); bg.moveTo(x, y); bg.lineTo(x + Math.sin(a) * len, y - len); bg.stroke();
+  }
+  const bump = toTex(bc, { aniso: 8, srgb: false });
+  return { map, bump };
 }
 
 export function createCloudTexture() {
   const W = 256, H = 128, c = canvas(W, H), g = c.getContext('2d');
   const rng = mulberry32(606);
-  for (let i = 0; i < 30; i++) {
-    const x = 34 + rng() * (W - 68), y = 42 + rng() * (H - 72), r = 18 + rng() * 36;
-    const gr = g.createRadialGradient(x, y - 6, 0, x, y, r);
-    gr.addColorStop(0, 'rgba(255,252,255,0.98)');
-    gr.addColorStop(0.58, 'rgba(250,244,255,0.72)');
+  // defined cumulus puffs: bright core with fairly crisp falloff
+  for (let i = 0; i < 46; i++) {
+    const x = 44 + rng() * (W - 88), y = 50 + rng() * (H - 86), r = 10 + rng() * 22;
+    const gr = g.createRadialGradient(x, y - 3, r * 0.15, x, y, r);
+    gr.addColorStop(0, 'rgba(255,253,255,0.96)');
+    gr.addColorStop(0.62, 'rgba(252,246,255,0.82)');
+    gr.addColorStop(0.85, 'rgba(244,238,255,0.28)');
     gr.addColorStop(1, 'rgba(240,236,255,0)');
     g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
   }
   // lavender underside
-  for (let i = 0; i < 8; i++) {
-    const x = 60 + rng() * (W - 120), y = 86 + rng() * 18, r = 20 + rng() * 26;
+  for (let i = 0; i < 10; i++) {
+    const x = 60 + rng() * (W - 120), y = 82 + rng() * 16, r = 14 + rng() * 18;
     const gr = g.createRadialGradient(x, y, 0, x, y, r);
-    gr.addColorStop(0, 'rgba(196,186,240,0.34)'); gr.addColorStop(1, 'rgba(196,186,240,0)');
+    gr.addColorStop(0, 'rgba(176,164,236,0.34)'); gr.addColorStop(1, 'rgba(176,164,236,0)');
     g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
   }
   // soft elliptical mask so the sprite never shows a rectangular edge
   g.globalCompositeOperation = 'destination-in';
   g.save(); g.translate(W / 2, H / 2); g.scale(1, H / W);
-  const mg = g.createRadialGradient(0, 0, W * 0.18, 0, 0, W * 0.5);
-  mg.addColorStop(0, 'rgba(0,0,0,1)'); mg.addColorStop(0.62, 'rgba(0,0,0,0.85)'); mg.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = mg; g.beginPath(); g.arc(0, 0, W * 0.5, 0, TAU); g.fill();
+  const mg = g.createRadialGradient(0, 0, W * 0.10, 0, 0, W * 0.48);
+  mg.addColorStop(0, 'rgba(0,0,0,1)'); mg.addColorStop(0.55, 'rgba(0,0,0,0.92)'); mg.addColorStop(0.8, 'rgba(0,0,0,0.42)'); mg.addColorStop(0.94, 'rgba(0,0,0,0.10)'); mg.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = mg; g.beginPath(); g.arc(0, 0, W * 0.48, 0, TAU); g.fill();
   g.restore();
   g.globalCompositeOperation = 'source-over';
   return toTex(c, { repeat: false, aniso: 4 });
@@ -334,28 +595,22 @@ export function createCloudTexture() {
 export function createIrisTexture() {
   const S = 256, c = canvas(S, S), g = c.getContext('2d');
   const rng = mulberry32(707), cx = S / 2, cy = S / 2, R = S * 0.44;
-  // sclera
   const sg = g.createRadialGradient(cx, cy, R, cx, cy, S * 0.7);
   sg.addColorStop(0, '#f6f8ff'); sg.addColorStop(1, '#d8dcf5');
   g.fillStyle = sg; g.fillRect(0, 0, S, S);
-  // iris
   const ig = g.createRadialGradient(cx, cy, R * 0.36, cx, cy, R);
   ig.addColorStop(0, '#12132a'); ig.addColorStop(0.36, '#12132a');
   ig.addColorStop(0.40, '#a9c9ff'); ig.addColorStop(0.62, '#7d93ee');
   ig.addColorStop(0.86, '#5560c4'); ig.addColorStop(1, '#333c8f');
   g.fillStyle = ig; g.beginPath(); g.arc(cx, cy, R, 0, TAU); g.fill();
-  // iris fibres
   for (let i = 0; i < 90; i++) {
     const a = rng() * TAU, r0 = R * (0.42 + rng() * 0.1), r1 = R * (0.82 + rng() * 0.14);
     g.strokeStyle = `rgba(220,240,255,${0.10 + rng() * 0.22})`; g.lineWidth = 1 + rng() * 1.5;
     g.beginPath(); g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
     g.lineTo(cx + Math.cos(a + (rng() - 0.5) * 0.12) * r1, cy + Math.sin(a + (rng() - 0.5) * 0.12) * r1); g.stroke();
   }
-  // limbal ring
   g.strokeStyle = 'rgba(40,44,110,0.85)'; g.lineWidth = 7; g.beginPath(); g.arc(cx, cy, R - 3, 0, TAU); g.stroke();
-  // pastel rim glow
   g.strokeStyle = 'rgba(220,205,255,0.55)'; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, R + 5, 0, TAU); g.stroke();
-  // highlights
   g.fillStyle = 'rgba(255,255,255,0.95)'; g.beginPath(); g.arc(cx - 34, cy - 40, 20, 0, TAU); g.fill();
   g.fillStyle = 'rgba(255,255,255,0.65)'; g.beginPath(); g.arc(cx + 30, cy + 36, 9, 0, TAU); g.fill();
   return toTex(c, { repeat: false, aniso: 8 });
@@ -370,7 +625,6 @@ export function createClockTexture() {
   fg.addColorStop(0, '#fffaf0'); fg.addColorStop(0.7, '#f3ebe0'); fg.addColorStop(1, '#e4d9f0');
   g.fillStyle = fg; g.beginPath(); g.arc(cx, cy, 230, 0, TAU); g.fill();
   g.strokeStyle = '#d4c2ec'; g.lineWidth = 5; g.beginPath(); g.arc(cx, cy, 186, 0, TAU); g.stroke();
-  // ticks
   for (let i = 0; i < 60; i++) {
     const a = i * TAU / 60 - Math.PI / 2, major = i % 5 === 0;
     const r0 = major ? 186 : 190, r1 = major ? 222 : 206;
@@ -390,64 +644,145 @@ export function createClockTexture() {
   return toTex(c, { repeat: false, aniso: 8 });
 }
 
-export function createCheckerTexture() {
-  const S = 256, c = canvas(S, S), g = c.getContext('2d');
-  const n = 8, t = S / n;
-  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    g.fillStyle = (x + y) % 2 ? '#6a5d9f' : '#f8f1e4';
-    g.fillRect(x * t, y * t, t, t);
+/* marble / chalk-white plaster for the liminal arches and lone window walls */
+export function createMarbleSet() {
+  const S = 512, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(818);
+  g.fillStyle = '#efece4'; g.fillRect(0, 0, S, S);
+  // soft tonal clouds
+  for (let i = 0; i < 14; i++) {
+    wrapBlob(g, S, S, rng() * S, rng() * S, 60 + rng() * 140, rng() > 0.5 ? 'rgba(255,255,255,0.22)' : 'rgba(190,186,176,0.18)', 'rgba(0,0,0,0)');
   }
-  const rng = mulberry32(808);
-  for (let i = 0; i < 1400; i++) {
-    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(60,50,90,0.05)';
+  // delicate grey veins
+  g.lineCap = 'round';
+  for (let i = 0; i < 26; i++) {
+    let x = rng() * S, y = rng() * S;
+    g.strokeStyle = `rgba(146,142,150,${0.05 + rng() * 0.10})`;
+    g.lineWidth = 0.8 + rng() * 2.2;
+    g.beginPath(); g.moveTo(x, y);
+    for (let k = 0; k < 9; k++) {
+      const nx = x + (rng() - 0.42) * 70, ny = y + (rng() - 0.3) * 50;
+      g.quadraticCurveTo(x + (rng() - 0.5) * 40, y + (rng() - 0.5) * 40, nx, ny);
+      x = nx; y = ny;
+    }
+    g.stroke();
+  }
+  // weathering streaks from the top & damp base
+  for (let i = 0; i < 14; i++) {
+    const x = rng() * S, w = 8 + rng() * 30, len = 80 + rng() * 220;
+    const dg = g.createLinearGradient(0, 0, 0, len);
+    dg.addColorStop(0, `rgba(150,146,132,${0.12 + rng() * 0.10})`); dg.addColorStop(1, 'rgba(150,146,132,0)');
+    g.fillStyle = dg; g.fillRect(x, 0, w, len);
+  }
+  const dg = g.createLinearGradient(0, S * 0.72, 0, S);
+  dg.addColorStop(0, 'rgba(110,106,96,0)'); dg.addColorStop(1, 'rgba(102,98,86,0.32)');
+  g.fillStyle = dg; g.fillRect(0, S * 0.72, S, S * 0.28);
+  for (let i = 0; i < 3000; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(120,116,104,0.05)';
     g.fillRect(rng() * S, rng() * S, 2, 2);
   }
-  return toTex(c, { aniso: 8 });
+  const map = toTex(c, { aniso: 8 });
+  // bump
+  const bc = canvas(256, 256), bg = bc.getContext('2d');
+  const brng = mulberry32(828);
+  bg.fillStyle = '#808080'; bg.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 5000; i++) {
+    bg.fillStyle = brng() > 0.5 ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.14)';
+    bg.fillRect(brng() * 256, brng() * 256, 1 + brng() * 3, 1 + brng() * 3);
+  }
+  const bump = toTex(bc, { aniso: 4, srgb: false });
+  return { map, bump };
+}
+
+/* single flower sprite (stem + pastel blossom) for the instanced meadow flowers */
+export function createFlowerTexture() {
+  const W = 64, H = 128, c = canvas(W, H), g = c.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  // stem
+  g.strokeStyle = '#6fae82'; g.lineWidth = 3.5; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(32, 126); g.quadraticCurveTo(28, 80, 32, 46); g.stroke();
+  // leaves
+  g.fillStyle = '#86c093';
+  g.beginPath(); g.ellipse(22, 96, 11, 4.5, -0.6, 0, TAU); g.fill();
+  g.beginPath(); g.ellipse(42, 78, 10, 4, 0.6, 0, TAU); g.fill();
+  // petals (white so instanceColor can tint them)
+  g.fillStyle = 'rgba(255,255,255,0.98)';
+  for (let k = 0; k < 6; k++) {
+    const a = k * TAU / 6 + 0.2;
+    g.beginPath(); g.ellipse(32 + Math.cos(a) * 11, 34 + Math.sin(a) * 11, 9, 6.5, a, 0, TAU); g.fill();
+  }
+  g.fillStyle = '#f7cf6a'; g.beginPath(); g.arc(32, 34, 6, 0, TAU); g.fill();
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+export function createShadowTexture() {
+  const S = 128, c = canvas(S, S), g = c.getContext('2d');
+  g.clearRect(0, 0, S, S);
+  const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  gr.addColorStop(0, 'rgba(0,0,0,0.72)');
+  gr.addColorStop(0.45, 'rgba(0,0,0,0.46)');
+  gr.addColorStop(0.8, 'rgba(0,0,0,0.12)');
+  gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* wet band: white with alpha gradient (bottom opaque = waterline, fading upward) */
+export function createWetBandTexture() {
+  const W = 8, H = 128, c = canvas(W, H), g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, H, 0, 0);
+  gr.addColorStop(0.0, 'rgba(255,255,255,0.95)');
+  gr.addColorStop(0.18, 'rgba(255,255,255,0.72)');
+  gr.addColorStop(0.45, 'rgba(255,255,255,0.34)');
+  gr.addColorStop(0.75, 'rgba(255,255,255,0.10)');
+  gr.addColorStop(1.0, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  const t = toTex(c, { repeat: true, aniso: 4 });
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
 }
 
 /* ============================================================ Props / FX */
 export function createDoorTexture() {
   const W = 256, H = 512, c = canvas(W, H), g = c.getContext('2d');
   const rng = mulberry32(909);
-  g.fillStyle = '#b7ae97'; g.fillRect(0, 0, W, H);
-  g.fillStyle = '#e9e3d0'; g.fillRect(16, 14, W - 32, H - 14);
-  // grain
-  for (let i = 0; i < 200; i++) {
-    g.strokeStyle = `rgba(120,110,86,${0.04 + rng() * 0.06})`; g.lineWidth = 1;
-    const x = 20 + rng() * (W - 40);
-    g.beginPath(); g.moveTo(x, 20); g.lineTo(x + (rng() - 0.5) * 8, H - 8); g.stroke();
+  g.fillStyle = '#8f876e'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#d8d1b9'; g.fillRect(14, 12, W - 28, H - 12);
+  // wood grain
+  for (let i = 0; i < 260; i++) {
+    g.strokeStyle = `rgba(110,100,74,${0.04 + rng() * 0.07})`; g.lineWidth = 1;
+    const x = 18 + rng() * (W - 36);
+    g.beginPath(); g.moveTo(x, 18); g.lineTo(x + (rng() - 0.5) * 8, H - 8); g.stroke();
   }
-  // 4 inset panels
   const panels = [[38, 44, 78, 176], [142, 44, 78, 176], [38, 250, 78, 220], [142, 250, 78, 220]];
   for (const [x, y, w, h] of panels) {
-    g.fillStyle = '#ded7c3'; g.fillRect(x, y, w, h);
-    g.fillStyle = 'rgba(70,62,44,0.38)'; g.fillRect(x, y, w, 4); g.fillRect(x, y, 4, h);
-    g.fillStyle = 'rgba(255,252,238,0.65)'; g.fillRect(x, y + h - 4, w, 4); g.fillRect(x + w - 4, y, 4, h);
-    g.strokeStyle = 'rgba(80,70,50,0.28)'; g.lineWidth = 2; g.strokeRect(x + 8, y + 8, w - 16, h - 16);
+    g.fillStyle = '#cbc3aa'; g.fillRect(x, y, w, h);
+    g.fillStyle = 'rgba(55,46,28,0.45)'; g.fillRect(x, y, w, 5); g.fillRect(x, y, 5, h);
+    g.fillStyle = 'rgba(255,252,232,0.7)'; g.fillRect(x, y + h - 5, w, 5); g.fillRect(x + w - 5, y, 5, h);
+    g.strokeStyle = 'rgba(70,60,38,0.30)'; g.lineWidth = 2; g.strokeRect(x + 8, y + 8, w - 16, h - 16);
   }
   // handle
-  g.fillStyle = '#a4884a'; g.beginPath(); g.arc(212, 286, 11, 0, TAU); g.fill();
-  g.fillStyle = 'rgba(255,246,200,0.7)'; g.beginPath(); g.arc(208, 282, 4, 0, TAU); g.fill();
-  g.fillStyle = '#7c6636'; g.fillRect(206, 288, 12, 22);
+  g.fillStyle = '#9c7e3e'; g.beginPath(); g.arc(212, 286, 11, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(255,238,170,0.8)'; g.beginPath(); g.arc(208, 282, 4, 0, TAU); g.fill();
+  g.fillStyle = '#6e5828'; g.fillRect(206, 288, 12, 22);
   // grime at bottom
-  const gr = g.createLinearGradient(0, 380, 0, H);
-  gr.addColorStop(0, 'rgba(60,50,30,0)'); gr.addColorStop(1, 'rgba(60,50,30,0.35)');
-  g.fillStyle = gr; g.fillRect(16, 380, W - 32, H - 380);
+  const gr = g.createLinearGradient(0, 360, 0, H);
+  gr.addColorStop(0, 'rgba(48,38,20,0)'); gr.addColorStop(1, 'rgba(42,32,14,0.45)');
+  g.fillStyle = gr; g.fillRect(14, 360, W - 28, H - 360);
   // edge shadows
-  g.fillStyle = 'rgba(40,32,20,0.30)'; g.fillRect(16, 14, 4, H - 14);
-  g.fillStyle = 'rgba(255,252,240,0.40)'; g.fillRect(W - 22, 14, 4, H - 14);
+  g.fillStyle = 'rgba(30,22,10,0.38)'; g.fillRect(14, 12, 5, H - 12);
+  g.fillStyle = 'rgba(255,252,236,0.42)'; g.fillRect(W - 20, 12, 4, H - 12);
   return toTex(c, { repeat: false, aniso: 8 });
 }
 
 export function createExitSignTexture() {
   const W = 256, H = 128, c = canvas(W, H), g = c.getContext('2d');
-  g.fillStyle = '#05200e'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#031a0b'; g.fillRect(0, 0, W, H);
   g.strokeStyle = '#7dffa8'; g.lineWidth = 5; g.strokeRect(6, 6, W - 12, H - 12);
   g.shadowColor = '#63ff9c'; g.shadowBlur = 18;
   g.fillStyle = '#eafff2'; g.font = 'bold 66px "Liberation Sans", Arial, sans-serif';
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText('EXIT', 106, 68);
-  // arrow
   g.beginPath(); g.moveTo(208, 40); g.lineTo(240, 64); g.lineTo(208, 88); g.lineTo(208, 74); g.lineTo(186, 74);
   g.lineTo(186, 54); g.lineTo(208, 54); g.closePath(); g.fill();
   g.shadowBlur = 8; g.fillText('EXIT', 106, 68);
@@ -466,10 +801,8 @@ export function createTvStatic() {
       d[i] = v * 0.82 | 0; d[i + 1] = v; d[i + 2] = v * 0.94 | 0; d[i + 3] = 255;
     }
     g.putImageData(img, 0, 0);
-    // rolling bright bar
     const y = (Math.random() * H) | 0;
     g.fillStyle = 'rgba(240,255,245,0.28)'; g.fillRect(0, y, W, 5 + Math.random() * 5);
-    // scanlines
     g.fillStyle = 'rgba(0,0,0,0.28)';
     for (let yy = 0; yy < H; yy += 3) g.fillRect(0, yy, W, 1);
     tex.needsUpdate = true;
@@ -482,7 +815,6 @@ export function createTapeTexture() {
   const W = 256, H = 160, c = canvas(W, H), g = c.getContext('2d');
   g.fillStyle = '#14151b'; g.fillRect(0, 0, W, H);
   g.strokeStyle = '#343747'; g.lineWidth = 4; g.strokeRect(4, 4, W - 8, H - 8);
-  // label
   g.fillStyle = '#f1ead7'; g.fillRect(30, 16, W - 60, 76);
   g.strokeStyle = 'rgba(90,80,60,0.4)'; g.lineWidth = 1; g.strokeRect(30, 16, W - 60, 76);
   g.fillStyle = '#c9564c'; g.fillRect(30, 16, W - 60, 18);
@@ -492,7 +824,6 @@ export function createTapeTexture() {
   g.fillText('TAPE  037', 42, 54);
   g.fillStyle = 'rgba(75,66,48,0.7)'; g.font = '11px "Courier New", monospace';
   g.fillText('do not wake up  ·  play me', 42, 76);
-  // reels
   for (const cx of [86, 170]) {
     g.fillStyle = '#0b0c10'; g.beginPath(); g.arc(cx, 122, 22, 0, TAU); g.fill();
     g.strokeStyle = '#4a4e60'; g.lineWidth = 3; g.beginPath(); g.arc(cx, 122, 22, 0, TAU); g.stroke();
@@ -507,24 +838,22 @@ export function createTapeTexture() {
 export function createGodrayTexture() {
   const W = 128, H = 256, c = canvas(W, H), g = c.getContext('2d');
   const vg = g.createLinearGradient(0, 0, 0, H);
-  vg.addColorStop(0, 'rgba(255,246,220,0.95)');
-  vg.addColorStop(0.35, 'rgba(255,244,214,0.58)');
-  vg.addColorStop(0.75, 'rgba(255,240,205,0.20)');
-  vg.addColorStop(1, 'rgba(255,238,200,0)');
+  vg.addColorStop(0, 'rgba(255,248,228,0.95)');
+  vg.addColorStop(0.30, 'rgba(255,246,220,0.55)');
+  vg.addColorStop(0.72, 'rgba(255,242,210,0.16)');
+  vg.addColorStop(1, 'rgba(255,240,205,0)');
   g.fillStyle = vg; g.fillRect(0, 0, W, H);
-  // vertical streaks
   const rng = mulberry32(111);
-  for (let i = 0; i < 16; i++) {
-    const x = 14 + rng() * (W - 28), w = 2 + rng() * 6;
+  for (let i = 0; i < 18; i++) {
+    const x = 12 + rng() * (W - 24), w = 2 + rng() * 7;
     const sg = g.createLinearGradient(0, 0, 0, H);
-    sg.addColorStop(0, 'rgba(255,255,250,0.18)'); sg.addColorStop(1, 'rgba(255,255,250,0)');
+    sg.addColorStop(0, 'rgba(255,255,250,0.22)'); sg.addColorStop(1, 'rgba(255,255,250,0)');
     g.fillStyle = sg; g.fillRect(x, 0, w, H);
   }
-  // horizontal soft mask
   g.globalCompositeOperation = 'destination-in';
   const hg = g.createLinearGradient(0, 0, W, 0);
-  hg.addColorStop(0, 'rgba(0,0,0,0)'); hg.addColorStop(0.18, 'rgba(0,0,0,1)');
-  hg.addColorStop(0.82, 'rgba(0,0,0,1)'); hg.addColorStop(1, 'rgba(0,0,0,0)');
+  hg.addColorStop(0, 'rgba(0,0,0,0)'); hg.addColorStop(0.2, 'rgba(0,0,0,1)');
+  hg.addColorStop(0.8, 'rgba(0,0,0,1)'); hg.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = hg; g.fillRect(0, 0, W, H);
   g.globalCompositeOperation = 'source-over';
   return toTex(c, { repeat: false, aniso: 4 });
@@ -534,7 +863,7 @@ export function createSunPatchTexture() {
   const W = 128, H = 256, c = canvas(W, H), g = c.getContext('2d');
   g.clearRect(0, 0, W, H);
   g.fillStyle = 'rgba(255,255,255,0.9)';
-  const r = 18, x = 14, y = 20, w = W - 28, h = H - 40;
+  const r = 26, x = 12, y = 18, w = W - 24, h = H - 36;
   g.beginPath();
   g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
   g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
@@ -542,10 +871,10 @@ export function createSunPatchTexture() {
   g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath(); g.fill();
   g.globalCompositeOperation = 'destination-in';
   const hg = g.createLinearGradient(0, 0, W, 0);
-  hg.addColorStop(0, 'rgba(0,0,0,0)'); hg.addColorStop(0.16, 'rgba(0,0,0,1)'); hg.addColorStop(0.84, 'rgba(0,0,0,1)'); hg.addColorStop(1, 'rgba(0,0,0,0)');
+  hg.addColorStop(0, 'rgba(0,0,0,0)'); hg.addColorStop(0.2, 'rgba(0,0,0,1)'); hg.addColorStop(0.8, 'rgba(0,0,0,1)'); hg.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = hg; g.fillRect(0, 0, W, H);
   const vg = g.createLinearGradient(0, 0, 0, H);
-  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(0.14, 'rgba(0,0,0,1)'); vg.addColorStop(0.86, 'rgba(0,0,0,1)'); vg.addColorStop(1, 'rgba(0,0,0,0)');
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(0.16, 'rgba(0,0,0,1)'); vg.addColorStop(0.84, 'rgba(0,0,0,1)'); vg.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = vg; g.fillRect(0, 0, W, H);
   g.globalCompositeOperation = 'source-over';
   return toTex(c, { repeat: false, aniso: 4 });
@@ -555,62 +884,110 @@ export function createGlowTexture() {
   const S = 128, c = canvas(S, S), g = c.getContext('2d');
   const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
   gr.addColorStop(0, 'rgba(255,255,255,1)');
-  gr.addColorStop(0.22, 'rgba(255,255,255,0.75)');
-  gr.addColorStop(0.55, 'rgba(255,255,255,0.22)');
+  gr.addColorStop(0.18, 'rgba(255,255,255,0.72)');
+  gr.addColorStop(0.45, 'rgba(255,255,255,0.24)');
+  gr.addColorStop(0.72, 'rgba(255,255,255,0.07)');
   gr.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = gr; g.fillRect(0, 0, S, S);
   return toTex(c, { repeat: false, aniso: 2 });
 }
 
+/* The Observer silhouette — fully feathered, no rectangular aura panel.
+ * The shader multiplies this by a radial feather mask and animated noise. */
 export function createSilhouetteTexture() {
   const W = 256, H = 512, c = canvas(W, H), g = c.getContext('2d');
   g.clearRect(0, 0, W, H);
-  g.fillStyle = '#03040a'; g.strokeStyle = '#03040a';
-  g.shadowColor = 'rgba(3,4,10,0.95)'; g.shadowBlur = 16;
-  // smoky aura
-  const ag = g.createRadialGradient(128, 250, 20, 128, 250, 190);
-  ag.addColorStop(0, 'rgba(6,8,16,0.55)'); ag.addColorStop(1, 'rgba(6,8,16,0)');
-  g.fillStyle = ag; g.fillRect(0, 40, W, 470);
-  g.fillStyle = '#03040a';
-  // head
-  g.beginPath(); g.ellipse(128, 68, 24, 31, 0, 0, TAU); g.fill();
-  // torso + legs
-  g.beginPath();
-  g.moveTo(105, 100); g.quadraticCurveTo(128, 90, 151, 100);
-  g.quadraticCurveTo(168, 114, 162, 164);
-  g.quadraticCurveTo(158, 232, 146, 296);
-  g.lineTo(142, 506); g.lineTo(126, 506); g.lineTo(128, 336);
-  g.lineTo(118, 506); g.lineTo(102, 506); g.lineTo(96, 296);
-  g.quadraticCurveTo(84, 232, 92, 164);
-  g.quadraticCurveTo(88, 114, 105, 100); g.closePath(); g.fill();
-  // long arms
-  g.lineWidth = 19; g.lineCap = 'round';
-  g.beginPath(); g.moveTo(97, 122); g.quadraticCurveTo(72, 220, 68, 372); g.stroke();
-  g.beginPath(); g.moveTo(159, 122); g.quadraticCurveTo(186, 220, 188, 376); g.stroke();
-  // fade the bottom into the floor
+  const body = '#02030a';
+
+  function figure(blur) {
+    g.save();
+    g.shadowColor = 'rgba(2,3,10,0.95)'; g.shadowBlur = blur;
+    g.fillStyle = body; g.strokeStyle = body;
+    // head (slightly tilted)
+    g.beginPath(); g.ellipse(128, 66, 19, 26, 0.06, 0, TAU); g.fill();
+    // neck + narrow torso tapering to feet
+    g.beginPath();
+    g.moveTo(113, 92); g.quadraticCurveTo(128, 86, 143, 92);
+    g.quadraticCurveTo(156, 110, 150, 168);
+    g.quadraticCurveTo(146, 236, 138, 300);
+    g.quadraticCurveTo(136, 380, 132, 470);
+    g.lineTo(124, 470);
+    g.quadraticCurveTo(124, 380, 126, 320);
+    g.quadraticCurveTo(118, 390, 114, 470);
+    g.lineTo(104, 470);
+    g.quadraticCurveTo(104, 380, 108, 300);
+    g.quadraticCurveTo(100, 236, 94, 168);
+    g.quadraticCurveTo(88, 110, 113, 92);
+    g.closePath(); g.fill();
+    // unnaturally long arms
+    g.lineWidth = 13; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(104, 112); g.quadraticCurveTo(84, 200, 80, 336); g.stroke();
+    g.beginPath(); g.moveTo(152, 112); g.quadraticCurveTo(176, 200, 180, 340); g.stroke();
+    g.restore();
+  }
+  // layered soft passes: smoky blurred aura + crisper core
+  figure(46);
+  figure(22);
+  figure(8);
+  figure(2);
+
+  // break up the edge with organic noise holes (soft, only near the rim)
+  const img = g.getImageData(0, 0, W, H), d = img.data;
+  const rng = mulberry32(9091);
+  const n1 = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) n1[i] = rng();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const a = d[i + 3] / 255;
+    if (a <= 0.01) continue;
+    // radial distance from body axis
+    const dx = (x - 128) / 92, dy = (y - 250) / 260;
+    const rr = Math.min(1.25, Math.sqrt(dx * dx + dy * dy));
+    const grain = n1[y * W + x];
+    // erode only the fainter outer alpha so the core stays solid
+    const keep = 0.72 + 0.28 * grain * (1.0 - rr * 0.45);
+    d[i + 3] = Math.round(255 * Math.min(1, a * (a < 0.5 ? keep * 1.05 : 1.0)));
+  }
+  g.putImageData(img, 0, 0);
+
+  // bottom fades into the floor; edges guaranteed transparent (radial feather)
   g.globalCompositeOperation = 'destination-out';
-  const fg = g.createLinearGradient(0, 440, 0, 512);
-  fg.addColorStop(0, 'rgba(0,0,0,0)'); fg.addColorStop(1, 'rgba(0,0,0,0.85)');
-  g.fillStyle = fg; g.fillRect(0, 440, W, 72);
+  const fg = g.createLinearGradient(0, 410, 0, 512);
+  fg.addColorStop(0, 'rgba(0,0,0,0)'); fg.addColorStop(1, 'rgba(0,0,0,0.95)');
+  g.fillStyle = fg; g.fillRect(0, 410, W, 102);
+  g.globalCompositeOperation = 'destination-in';
+  g.save(); g.translate(W / 2, H * 0.5); g.scale(1, H / W);
+  const mg = g.createRadialGradient(0, 0, W * 0.10, 0, 0, W * 0.49);
+  mg.addColorStop(0, 'rgba(0,0,0,1)'); mg.addColorStop(0.55, 'rgba(0,0,0,0.85)'); mg.addColorStop(0.85, 'rgba(0,0,0,0.28)'); mg.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = mg; g.beginPath(); g.arc(0, 0, W * 0.49, 0, TAU); g.fill();
+  g.restore();
   g.globalCompositeOperation = 'source-over';
-  return toTex(c, { repeat: false, aniso: 4 });
+  const tex = toTex(c, { repeat: false, aniso: 4 });
+  tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
 }
 
 export function createWindowTexture() {
   const W = 256, H = 384, c = canvas(W, H), g = c.getContext('2d');
   const bg = g.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#f4feff'); bg.addColorStop(0.55, '#d6f4f4'); bg.addColorStop(1, '#aee6e8');
+  bg.addColorStop(0, '#dff8ff'); bg.addColorStop(0.45, '#b8ecf4'); bg.addColorStop(0.8, '#8fdfe8'); bg.addColorStop(1, '#7ad4dc');
   g.fillStyle = bg; g.fillRect(0, 0, W, H);
   // soft sun bloom
-  const sun = g.createRadialGradient(190, 70, 0, 190, 70, 120);
-  sun.addColorStop(0, 'rgba(255,252,230,0.95)'); sun.addColorStop(0.4, 'rgba(255,248,220,0.5)'); sun.addColorStop(1, 'rgba(255,248,220,0)');
+  const sun = g.createRadialGradient(190, 80, 0, 190, 80, 150);
+  sun.addColorStop(0, 'rgba(255,253,238,1)'); sun.addColorStop(0.4, 'rgba(255,250,226,0.55)'); sun.addColorStop(1, 'rgba(255,248,220,0)');
   g.fillStyle = sun; g.fillRect(0, 0, W, H);
+  // faint distant cloud streaks
+  for (let i = 0; i < 8; i++) {
+    const y = 40 + i * 34, gr = g.createLinearGradient(0, y, 0, y + 22);
+    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.30)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, y, W, 22);
+  }
   // mullions
   g.fillStyle = '#f2fbfa';
   g.fillRect(0, 0, W, 12); g.fillRect(0, H - 12, W, 12); g.fillRect(0, 0, 12, H); g.fillRect(W - 12, 0, 12, H);
   g.fillRect(82, 0, 8, H); g.fillRect(166, 0, 8, H);
   g.fillRect(0, 92, W, 8); g.fillRect(0, 188, W, 8); g.fillRect(0, 284, W, 8);
-  g.fillStyle = 'rgba(70,120,120,0.20)';
+  g.fillStyle = 'rgba(56,110,112,0.24)';
   g.fillRect(12, 12, 3, H - 24); g.fillRect(85, 0, 2, H); g.fillRect(169, 0, 2, H);
   g.fillRect(0, 95, W, 2); g.fillRect(0, 191, W, 2); g.fillRect(0, 287, W, 2);
   return toTex(c, { repeat: false, aniso: 4 });
@@ -619,33 +996,58 @@ export function createWindowTexture() {
 export function createSkyHoleTexture() {
   const S = 128, c = canvas(S, S), g = c.getContext('2d');
   const bg = g.createLinearGradient(0, 0, 0, S);
-  bg.addColorStop(0, '#fffdf2'); bg.addColorStop(0.5, '#f0fbff'); bg.addColorStop(1, '#c9f0f6');
+  bg.addColorStop(0, '#fffef6'); bg.addColorStop(0.4, '#eefbff'); bg.addColorStop(1, '#b9eaf4');
   g.fillStyle = bg; g.fillRect(0, 0, S, S);
-  const sun = g.createRadialGradient(44, 36, 0, 44, 36, 70);
-  sun.addColorStop(0, 'rgba(255,255,245,1)'); sun.addColorStop(1, 'rgba(255,255,245,0)');
+  const sun = g.createRadialGradient(44, 36, 0, 44, 36, 76);
+  sun.addColorStop(0, 'rgba(255,255,248,1)'); sun.addColorStop(1, 'rgba(255,255,245,0)');
   g.fillStyle = sun; g.fillRect(0, 0, S, S);
   return toTex(c, { repeat: false, aniso: 4 });
 }
 
+/* deeper dusk sky: indigo zenith -> violet -> lavender -> pink -> peach horizon (mint haze below) */
 export function createSkyGradientTexture() {
-  const W = 64, H = 1024, c = canvas(W, H), g = c.getContext('2d');
+  const W = 32, H = 1024, c = canvas(W, H), g = c.getContext('2d');
   const bg = g.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0.0, '#5f95ee');
-  bg.addColorStop(0.22, '#7db7f3');
-  bg.addColorStop(0.42, '#9bd4f4');
-  bg.addColorStop(0.58, '#b8dcf2');
-  bg.addColorStop(0.72, '#cbbcf2');
-  bg.addColorStop(0.84, '#e6b6ee');
-  bg.addColorStop(0.93, '#f9c4de');
-  bg.addColorStop(1.0, '#ffd6cf');
+  bg.addColorStop(0.00, '#0f1750');
+  bg.addColorStop(0.08, '#1c2a78');
+  bg.addColorStop(0.18, '#333d9c');
+  bg.addColorStop(0.28, '#4f4fb5');
+  bg.addColorStop(0.37, '#7464c6');
+  bg.addColorStop(0.44, '#a37fd0');
+  bg.addColorStop(0.485, '#dd97c8');
+  bg.addColorStop(0.50, '#f8b3ac');
+  bg.addColorStop(0.54, '#ffccb0');
+  bg.addColorStop(0.62, '#ffe0c2');
+  bg.addColorStop(0.74, '#cdeedc');
+  bg.addColorStop(1.00, '#a0dcd2');
   g.fillStyle = bg; g.fillRect(0, 0, W, H);
-  // dither to hide 8-bit banding across the huge dome
+  // wispy horizontal bands for depth
   const rng = mulberry32(31337);
-  for (let i = 0; i < 5000; i++) {
-    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.018)' : 'rgba(0,0,20,0.018)';
+  for (let i = 0; i < 40; i++) {
+    const y = rng() * H, hgt = 4 + rng() * 26;
+    const gr = g.createLinearGradient(0, y, 0, y + hgt);
+    const a = 0.05 + rng() * 0.06;
+    gr.addColorStop(0, 'rgba(255,255,255,0)');
+    gr.addColorStop(0.5, rng() > 0.5 ? `rgba(255,236,246,${a})` : `rgba(160,150,255,${a})`);
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, y, W, hgt);
+  }
+  // dither to hide 8-bit banding across the huge dome
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.016)' : 'rgba(0,0,20,0.016)';
     g.fillRect(rng() * W, rng() * H, 2, 1);
   }
   return toTex(c, { repeat: false, aniso: 2 });
+}
+
+export function createCheckerTexture() {
+  const S = 256, c = canvas(S, S), g = c.getContext('2d');
+  const n = 8, t = S / n;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    g.fillStyle = (x + y) % 2 ? '#6a5d9f' : '#f8f1e4';
+    g.fillRect(x * t, y * t, t, t);
+  }
+  return toTex(c, { aniso: 8 });
 }
 
 export function createPosterTexture(lines, bg = '#f3ecd8', fg = '#4a4232', accent = '#c8544a') {

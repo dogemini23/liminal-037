@@ -1,9 +1,72 @@
 /* engine.js — renderer, first-person controller, zone logic, observer/sanity, transitions, ending */
 import * as THREE from '../vendor/three.module.js';
 import { buildAllZones, circleHits, segmentBlocked } from './zones.js';
+import { PostFX } from './post.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const PLAY_FOV = 68, TITLE_FOV = 58;
+
+/* ---- The Observer: shader silhouette with animated noise edges & glitch (no rectangular panel) ---- */
+const OBSERVER_VERT = /* glsl */`
+varying vec2 vUv;
+varying float vFogDepth;
+void main() {
+  vUv = uv;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vFogDepth = -mv.z;
+  gl_Position = projectionMatrix * mv;
+}
+`;
+const OBSERVER_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D uMap;
+uniform float uTime;
+uniform float uGlitch;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+varying vec2 vUv;
+varying float vFogDepth;
+float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i), b = hash21(i + vec2(1.0, 0.0)), c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p *= 2.03; a *= 0.5; } return s; }
+void main() {
+  vec2 uv = vUv;
+  float t = uTime;
+  /* organic edge shimmer */
+  vec2 nUv = vec2(vnoise(uv * vec2(5.0, 9.0) + vec2(0.0, t * 0.30)), vnoise(uv * vec2(6.0, 8.0) + vec2(4.1, -t * 0.25))) - 0.5;
+  uv += nUv * (0.016 + 0.022 * uGlitch);
+  /* horizontal glitch slices while it stares at you */
+  float slice = floor(vUv.y * 46.0);
+  float tSlot = floor(t * 12.0);
+  float sl = step(0.80, hash21(vec2(slice, tSlot))) * uGlitch;
+  uv.x += (hash21(vec2(slice + 13.0, tSlot)) - 0.5) * 0.11 * sl;
+  float ca = 0.004 + 0.020 * uGlitch;
+  float aR = texture2D(uMap, uv + vec2(ca, 0.0)).a;
+  float aC = texture2D(uMap, uv).a;
+  float aB = texture2D(uMap, uv - vec2(ca, 0.0)).a;
+  /* radial feather guarantees the panel edge can never show */
+  vec2 m = (vUv - vec2(0.5, 0.50)) * vec2(1.0, 1.08);
+  float rr = length(m) * 1.62;
+  float feather = smoothstep(0.98, 0.42, rr);
+  float er = fbm(vUv * vec2(9.0, 16.0) + vec2(t * 0.12, t * 0.05));
+  float core = aC * feather;
+  float alpha = core * (0.70 + 0.60 * er);
+  float halo = smoothstep(0.86, 0.20, rr) * 0.26 * (0.55 + 0.9 * er) * (1.0 - core * 0.7);
+  float A = clamp(alpha + halo, 0.0, 1.0);
+  vec3 col = vec3(0.002, 0.003, 0.008);
+  col += vec3(1.0, 0.12, 0.35) * max(0.0, aR - aC) * feather * uGlitch * 1.4;
+  col += vec3(0.15, 0.80, 1.0) * max(0.0, aB - aC) * feather * uGlitch * 1.4;
+  if (sl > 0.5) col += vec3(0.05, 0.08, 0.10) * (0.5 + 0.5 * hash21(vec2(slice, tSlot + 3.0)));
+  float fogF = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
+  col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
+  gl_FragColor = vec4(col, A);
+}
+`;
 
 export class DreamEngine {
   constructor(canvas, cbs = {}) {
@@ -20,15 +83,19 @@ export class DreamEngine {
     const coarse = window.matchMedia('(pointer: coarse)').matches;
     this.lowPower = coarse || window.innerWidth < 760;
 
-    /* ---- renderer ---- */
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.5 : 2));
+    /* ---- renderer (scene renders to an HDR target; post.js composites to screen) ---- */
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.dpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.5 : 1.75);
+    renderer.setPixelRatio(this.dpr);
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
+    renderer.toneMapping = THREE.NoToneMapping;
     renderer.shadowMap.enabled = false;
     this.renderer = renderer;
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.post = new PostFX(renderer, { lowPower: this.lowPower });
+    this.post.setSize(window.innerWidth, window.innerHeight, this.dpr);
+    this.fxBoost = 0;
 
     /* ---- scene / camera ---- */
     this.scene = new THREE.Scene();
@@ -61,12 +128,21 @@ export class DreamEngine {
       this.poolLights.push(L);
     }
 
-    /* ---- the Observer silhouette ---- */
+    /* ---- the Observer silhouette (soft-feathered shader figure) ---- */
     const obsGeo = new THREE.PlaneGeometry(1.18, 2.72);
     obsGeo.translate(0, 1.36, 0);
-    this.observerMesh = new THREE.Mesh(obsGeo, new THREE.MeshBasicMaterial({
-      map: this.tex.silhouette, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: true,
-    }));
+    this.observerMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: this.tex.silhouette },
+        uTime: { value: 0 },
+        uGlitch: { value: 0 },
+        uFogColor: { value: new THREE.Color(0x000000) },
+        uFogDensity: { value: 0.02 },
+      },
+      vertexShader: OBSERVER_VERT, fragmentShader: OBSERVER_FRAG,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    });
+    this.observerMesh = new THREE.Mesh(obsGeo, this.observerMat);
     this.observerMesh.visible = false;
     this.observerMesh.renderOrder = 5;
     this.scene.add(this.observerMesh);
@@ -105,6 +181,7 @@ export class DreamEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.post.setSize(w, h, this.dpr);
   }
 
   /* ================================================================ modes */
@@ -144,9 +221,8 @@ export class DreamEngine {
     this.state.zoneIdx = idx;
     for (let i = 0; i < this.zones.length; i++) this.zones[i].group.visible = (i === idx);
     const z = this.zones[idx];
-    this.scene.fog = new THREE.Fog(z.fog.color, z.fog.near, z.fog.far);
-    this.scene.background = new THREE.Color(z.bg);
-    this.renderer.toneMappingExposure = z.exposure;
+    this.scene.fog = new THREE.FogExp2(z.fog.color, z.fog.density);
+    this.scene.background = new THREE.Color(z.fog.color);
     this.activeZone = z;
     this.poolLights.forEach((l) => { l.visible = false; });
     if (!silent) this.cbs.onZoneChange?.(idx);
@@ -302,7 +378,7 @@ export class DreamEngine {
     const dx = x - s.px, dz = z - s.pz;
     const dist = Math.hypot(dx, dz);
     if (dist < 0.01) return true;
-    if (dist > zz.fog.far - 3) return false;
+    if (dist > (zz.fog.viewDist || 40)) return false;
     const gy = zz.observerGround ? zz.observerGround(x, z) : (zz.observerY || 0);
     const dy = (gy + 1.45) - this.camera.position.y;
     const dir = new THREE.Vector3(dx, dy, dz).normalize();
@@ -697,9 +773,12 @@ export class DreamEngine {
     const tick = () => {
       this.raf = requestAnimationFrame(tick);
       const dt = Math.min(0.1, this.clock.getDelta());
+      /* warm-up: render the Observer once on frame 0 so its shader compiles up front (no hitch on first sighting) */
+      if (this.frames === 0) this.observerMesh.visible = true;
       try { this.update(dt); } catch (err) { console.error(err); }
-      this.renderer.render(this.scene, this.camera);
+      try { this.renderFrame(); } catch (err) { console.error(err); }
       this.frames++;
+      if (this.frames === 1) this.observerMesh.visible = false;
       if (!this.ready && this.frames >= 3) {
         this.ready = true;
         window.__ready = true;
@@ -707,6 +786,30 @@ export class DreamEngine {
       }
     };
     tick();
+  }
+
+  /* ================================================================ render (HDR → post pipeline) */
+  setGlitchBoost(v) { this.fxBoost = clamp(v || 0, 0, 1); }
+
+  renderFrame() {
+    const s = this.state, z = this.activeZone, t = this.time;
+    let tension = s.tension;
+    let glitch = tension * 0.58;
+    if (s.mode === 'title') { tension = 0; glitch = 0; }
+    if (s.mode === 'reset') glitch = Math.max(glitch, 0.55);
+    if (s.mode === 'ending' || s.mode === 'ended') glitch *= 0.4;
+    if (this.fxBoost > 0) glitch = Math.max(glitch, this.fxBoost);
+    glitch = clamp(glitch, 0, 1);
+
+    const om = this.observerMat.uniforms;
+    om.uTime.value = t;
+    om.uGlitch.value = clamp(glitch * 1.2, 0, 1);
+    om.uFogColor.value.set(z.fog.color);
+    om.uFogDensity.value = z.fog.density;
+
+    this.post.render(this.scene, this.camera, {
+      time: t, exposure: z.exposure, tension, glitch, grade: z.grade,
+    });
   }
 
   /* ================================================================ test hooks */

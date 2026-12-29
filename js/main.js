@@ -8,18 +8,7 @@ const params = new URLSearchParams(location.search);
 const touch = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 760 || params.get('touch') === '1';
 if (touch) document.body.classList.add('touch');
 
-/* ---- procedural film grain texture (data URL, no external request) ---- */
-(function makeGrain() {
-  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
-  const g = c.getContext('2d'); const img = g.createImageData(128, 128); const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const v = Math.random() < 0.5 ? 0 : 255;
-    d[i] = v; d[i + 1] = v; d[i + 2] = v;
-    d[i + 3] = Math.random() * 70;
-  }
-  g.putImageData(img, 0, 0);
-  $('fx-grain').style.backgroundImage = `url(${c.toDataURL()})`;
-})();
+/* film grain, scanlines, vignette, chroma & VHS tracking are now rendered in the WebGL post shader (js/post.js) */
 
 const els = {
   loading: $('loading'), fade: $('fade'), prompt: $('prompt'), toast: $('toast'),
@@ -281,6 +270,8 @@ window.__dream = {
   teleportZone: (idx, x, z, yawDeg, pitchDeg) => engine.teleportZone(idx, x, z, yawDeg, pitchDeg),
   interact: () => engine.interact(),
   toggleFlash: () => engine.toggleFlashlight(),
+  setGlitchBoost: (v) => engine.setGlitchBoost(v),
+  getPost: () => ({ software: engine.post.software, msaa: engine.post.msaa, w: engine.post.w, h: engine.post.h, renderer: engine.post.rendererName }),
   look: (dx, dy, sens) => engine.look(dx, dy, sens || 0.0032),
   setSanity: (v) => { engine.state.sanity = v; },
   spawnObserverAt: (x, z) => engine.spawnObserverAt(x, z),
