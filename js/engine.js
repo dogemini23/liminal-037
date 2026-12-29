@@ -1,0 +1,729 @@
+/* engine.js — renderer, first-person controller, zone logic, observer/sanity, transitions, ending */
+import * as THREE from '../vendor/three.module.js';
+import { buildAllZones, circleHits, segmentBlocked } from './zones.js';
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const PLAY_FOV = 68, TITLE_FOV = 58;
+
+export class DreamEngine {
+  constructor(canvas, cbs = {}) {
+    this.canvas = canvas;
+    this.cbs = cbs;
+    this.audio = null;
+    this.keys = new Set();
+    this.joy = { x: 0, y: 0, active: false };
+    this.runToggle = false;
+    this.time = 0;
+    this.frames = 0;
+    this.ready = false;
+
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    this.lowPower = coarse || window.innerWidth < 760;
+
+    /* ---- renderer ---- */
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.5 : 2));
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.shadowMap.enabled = false;
+    this.renderer = renderer;
+
+    /* ---- scene / camera ---- */
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(PLAY_FOV, window.innerWidth / window.innerHeight, 0.06, 560);
+    this.camera.rotation.order = 'YXZ';
+    this.scene.add(this.camera);
+
+    /* ---- camcorder flashlight ---- */
+    this.flash = new THREE.SpotLight(0xfff1cf, 0, 30, 0.64, 0.72, 1.3);
+    this.flash.position.set(0.14, -0.1, 0.05);
+    this.flash.target.position.set(0, -0.12, -3.2);
+    this.camera.add(this.flash);
+    this.camera.add(this.flash.target);
+
+    /* ---- zones ---- */
+    const built = buildAllZones();
+    this.zones = built.zones;
+    this.tex = built.tex;
+    for (const z of this.zones) {
+      z.group.visible = false;
+      this.scene.add(z.group);
+    }
+
+    /* ---- pooled ceiling point lights (zone 0) ---- */
+    this.poolLights = [];
+    for (let i = 0; i < 6; i++) {
+      const L = new THREE.PointLight(0xffeeb5, 0, 11, 2);
+      L.visible = false;
+      this.scene.add(L);
+      this.poolLights.push(L);
+    }
+
+    /* ---- the Observer silhouette ---- */
+    const obsGeo = new THREE.PlaneGeometry(1.18, 2.72);
+    obsGeo.translate(0, 1.36, 0);
+    this.observerMesh = new THREE.Mesh(obsGeo, new THREE.MeshBasicMaterial({
+      map: this.tex.silhouette, transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: true,
+    }));
+    this.observerMesh.visible = false;
+    this.observerMesh.renderOrder = 5;
+    this.scene.add(this.observerMesh);
+
+    /* ---- state ---- */
+    this.state = {
+      mode: 'title',
+      zoneIdx: 1,
+      px: 0, pz: 0, yaw: 0, pitch: 0, vx: 0, vz: 0,
+      bobPhase: 0, bobAmp: 0, stepAcc: 0,
+      sanity: 100, tension: 0, lastDrain: -10,
+      flashlight: true, muted: false,
+      elapsed: 0, totalCollected: 0, resets: 0,
+      observer: { active: false, x: 0, z: 0, timer: 5, lookTimer: 0, unseenTimer: 0, mesh: this.observerMesh },
+      trans: null, ending: null, reset: null,
+    };
+    this.activeZone = this.zones[1];
+    this.promptText = '';
+    this.interactTarget = null;
+    this.nearestFrag = null;
+    this.observerSeen = false;
+    this.observerDrain = 0;
+    this.observerDist = 999;
+    this.shake = 0;
+    this._hudAcc = 0;
+    this._promptAcc = 0;
+    this._titleAngle = 0;
+
+    this.clock = new THREE.Clock();
+    window.addEventListener('resize', () => this.onResize());
+    this.toTitle();
+  }
+
+  onResize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+  }
+
+  /* ================================================================ modes */
+  toTitle() {
+    const s = this.state;
+    s.mode = 'title';
+    s.observer.active = false; this.observerMesh.visible = false;
+    this.flash.intensity = 0;
+    this.setActiveZone(1, true);
+    this.camera.fov = TITLE_FOV; this.camera.updateProjectionMatrix();
+    this._titleAngle = 0;
+    this.cbs.onMode?.('title');
+    this.cbs.onPrompt?.('');
+  }
+
+  start(zoneIdx = 0) {
+    const s = this.state;
+    // fresh dream: reset all fragments
+    for (const z of this.zones) for (const f of z.fragments) { f.collected = false; f.mesh.visible = true; }
+    s.totalCollected = 0; s.elapsed = 0; s.resets = 0; s.sanity = 100; s.tension = 0; s.lastDrain = -10;
+    s.trans = null; s.ending = null; s.reset = null;
+    s.mode = 'play';
+    s.flashlight = true;
+    this.despawnObserver();
+    s.observer.timer = 5.5;
+    this.camera.fov = PLAY_FOV; this.camera.updateProjectionMatrix();
+    this.setActiveZone(zoneIdx);
+    this.placeAtSpawn();
+    this.promptText = '__'; this.interactTarget = null;
+    this.audio?.setZone(zoneIdx);
+    this.cbs.onFade?.(0, '#05040a');
+    this.cbs.onMode?.('play');
+    this.emitHud(true);
+  }
+
+  setActiveZone(idx, silent = false) {
+    this.state.zoneIdx = idx;
+    for (let i = 0; i < this.zones.length; i++) this.zones[i].group.visible = (i === idx);
+    const z = this.zones[idx];
+    this.scene.fog = new THREE.Fog(z.fog.color, z.fog.near, z.fog.far);
+    this.scene.background = new THREE.Color(z.bg);
+    this.renderer.toneMappingExposure = z.exposure;
+    this.activeZone = z;
+    this.poolLights.forEach((l) => { l.visible = false; });
+    if (!silent) this.cbs.onZoneChange?.(idx);
+  }
+
+  placeAtSpawn() {
+    const z = this.activeZone, sp = z.spawn, s = this.state;
+    s.px = sp.x; s.pz = sp.z; s.yaw = sp.yaw; s.pitch = sp.pitch;
+    s.vx = 0; s.vz = 0; s.bobPhase = 0; s.bobAmp = 0; s.stepAcc = 0;
+    s.observer.active = false; this.observerMesh.visible = false; s.observer.timer = 5.5;
+    s.observer.lookTimer = 0; s.observer.unseenTimer = 0;
+    this.updateCamera(0);
+  }
+
+  /* ================================================================ input helpers */
+  look(dx, dy, sens = 0.0032) {
+    const s = this.state;
+    if (s.mode !== 'play') return;
+    s.yaw -= dx * sens;
+    s.pitch = clamp(s.pitch - dy * sens * 0.9, -1.12, 1.12);
+  }
+
+  setJoystick(x, y, active) {
+    this.joy.x = x; this.joy.y = y; this.joy.active = !!active;
+  }
+
+  teleport(x, z, yawDeg, pitchDeg) {
+    const s = this.state;
+    s.px = x; s.pz = z;
+    if (yawDeg != null) s.yaw = yawDeg * Math.PI / 180;
+    if (pitchDeg != null) s.pitch = clamp(pitchDeg * Math.PI / 180, -1.12, 1.12);
+    s.vx = 0; s.vz = 0;
+    this.updateCamera(0);
+  }
+
+  teleportZone(zoneIdx, x, z, yawDeg, pitchDeg) {
+    this.setActiveZone(zoneIdx);
+    const sp = this.activeZone.spawn;
+    this.teleport(x ?? sp.x, z ?? sp.z, yawDeg ?? (sp.yaw * 180 / Math.PI), pitchDeg ?? 0);
+    this.audio?.setZone(zoneIdx);
+  }
+
+  /** debug/test hook: face the observer */
+  lookAtObserver() {
+    const s = this.state, ob = s.observer, z = this.activeZone;
+    if (!ob.active) return false;
+    const dx = ob.x - s.px, dz = ob.z - s.pz;
+    s.yaw = Math.atan2(-dx, -dz);
+    const oy = (z.observerGround ? z.observerGround(ob.x, ob.z) : (z.observerY || 0)) + 1.4;
+    const camY = this.camera.position.y;
+    s.pitch = clamp(Math.atan2(oy - camY, Math.max(0.5, Math.hypot(dx, dz))), -1.1, 1.1);
+    return true;
+  }
+
+  toggleFlashlight() {
+    const s = this.state;
+    s.flashlight = !s.flashlight;
+    this.audio?.uiClick();
+    return s.flashlight;
+  }
+
+  blockedAt(x, z) {
+    const zz = this.activeZone;
+    if (circleHits(zz.colliders, x, z, 0.34)) return true;
+    if (zz.boundary) {
+      const b = zz.boundary;
+      if (Math.hypot(x - b.cx, z - b.cz) > b.r) return true;
+    }
+    return false;
+  }
+
+  countCollected(z = this.activeZone) {
+    let n = 0; for (const f of z.fragments) if (f.collected) n++;
+    return n;
+  }
+
+  /* ================================================================ interaction */
+  interact() {
+    const s = this.state;
+    if (s.mode !== 'play') return null;
+    const z = this.activeZone;
+    // nearest uncollected fragment
+    let best = null, bd = 2.5;
+    for (const f of z.fragments) {
+      if (f.collected) continue;
+      const d = Math.hypot(f.x - s.px, f.z - s.pz);
+      if (d < bd) { bd = d; best = f; }
+    }
+    if (best) {
+      best.collected = true; best.mesh.visible = false;
+      s.totalCollected++;
+      s.sanity = Math.min(100, s.sanity + 4);
+      this.audio?.collect();
+      const c = this.countCollected(z);
+      this.cbs.onToast?.(`기억의 조각을 얻었다 · ${c}/4`, 'good');
+      this.emitHud(true);
+      return 'collect';
+    }
+    const dd = Math.hypot(z.door.x - s.px, z.door.z - s.pz);
+    if (dd < z.door.r) {
+      const c = this.countCollected(z);
+      if (c >= 4) {
+        if (z.id === 2) { this.startEnding(); return 'ending'; }
+        this.startTransition(z.id + 1);
+        return 'door';
+      }
+      this.audio?.doorLocked();
+      this.cbs.onToast?.(`아직 기억의 조각이 부족하다 · ${c}/4`, 'locked');
+      return 'locked';
+    }
+    return null;
+  }
+
+  startTransition(toZone) {
+    const s = this.state;
+    s.mode = 'transition';
+    s.trans = { t: 0, to: toZone, switched: false };
+    this.despawnObserver();
+    this.audio?.doorOpen();
+    this.audio?.transition();
+    this.promptText = ''; this.interactTarget = null;
+    this.cbs.onPrompt?.('');
+  }
+
+  startEnding() {
+    const s = this.state;
+    s.mode = 'ending';
+    s.ending = { t: 0, shown: false };
+    this.despawnObserver();
+    this.audio?.ending();
+    this.keys.clear(); s.vx = 0; s.vz = 0; this.joy.active = false;
+    this.promptText = ''; this.interactTarget = null;
+    this.cbs.onPrompt?.('');
+    this.cbs.onMode?.('ending');
+  }
+
+  triggerReset() {
+    const s = this.state;
+    s.mode = 'reset';
+    s.reset = { t: 0, switched: false };
+    s.resets++;
+    this.despawnObserver();
+    this.audio?.resetSfx();
+    this.cbs.onReset?.(true);
+    this.promptText = ''; this.interactTarget = null;
+    this.cbs.onPrompt?.('');
+    this.cbs.onMode?.('reset');
+  }
+
+  /* ================================================================ observer */
+  spotVisible(x, z) {
+    const s = this.state, zz = this.activeZone;
+    const dx = x - s.px, dz = z - s.pz;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.01) return true;
+    if (dist > zz.fog.far - 3) return false;
+    const gy = zz.observerGround ? zz.observerGround(x, z) : (zz.observerY || 0);
+    const dy = (gy + 1.45) - this.camera.position.y;
+    const dir = new THREE.Vector3(dx, dy, dz).normalize();
+    const fwd = new THREE.Vector3();
+    this.camera.getWorldDirection(fwd);
+    const cosHalf = Math.cos(THREE.MathUtils.degToRad(this.camera.fov * 0.5 * 0.88));
+    if (dir.dot(fwd) < cosHalf) return false;
+    if (segmentBlocked(zz.colliders, s.px, s.pz, x, z)) return false;
+    return true;
+  }
+
+  spawnObserverAt(x, z) {
+    const s = this.state, zz = this.activeZone, ob = s.observer;
+    if (this.blockedAt(x, z)) return false;
+    ob.active = true; ob.x = x; ob.z = z; ob.lookTimer = 0; ob.unseenTimer = 0;
+    ob.mesh.visible = true;
+    const gy = zz.observerGround ? zz.observerGround(x, z) : (zz.observerY || 0);
+    ob.mesh.position.set(zz.origin.x + x, gy, zz.origin.z + z);
+    this.cbs.onObserver?.(true);
+    return true;
+  }
+
+  despawnObserver() {
+    const s = this.state, ob = s.observer;
+    const was = ob.active;
+    ob.active = false; ob.mesh.visible = false;
+    ob.timer = 5 + Math.random() * 4; ob.lookTimer = 0; ob.unseenTimer = 0;
+    if (was) this.cbs.onObserver?.(false);
+  }
+
+  trySpawnObserver() {
+    const s = this.state, z = this.activeZone;
+    const cands = z.observerSpots.filter((sp) => {
+      const d = Math.hypot(sp.x - s.px, sp.z - s.pz);
+      if (d < 8.5 || d > 32) return false;
+      if (this.blockedAt(sp.x, sp.z)) return false;
+      return !this.spotVisible(sp.x, sp.z);
+    });
+    if (!cands.length) return false;
+    const pick = cands[Math.floor(Math.random() * cands.length)];
+    return this.spawnObserverAt(pick.x, pick.z);
+  }
+
+  relocateObserver() {
+    const s = this.state, z = this.activeZone, ob = s.observer;
+    const curD = Math.hypot(ob.x - s.px, ob.z - s.pz);
+    const cands = z.observerSpots.filter((sp) => {
+      const d = Math.hypot(sp.x - s.px, sp.z - s.pz);
+      if (d < 6 || d > 24 || d > curD + 3) return false;
+      if (this.blockedAt(sp.x, sp.z)) return false;
+      return !this.spotVisible(sp.x, sp.z);
+    });
+    if (!cands.length) { this.despawnObserver(); return; }
+    const pick = cands[Math.floor(Math.random() * cands.length)];
+    ob.x = pick.x; ob.z = pick.z; ob.unseenTimer = 0;
+    const gy = z.observerGround ? z.observerGround(ob.x, ob.z) : (z.observerY || 0);
+    ob.mesh.position.set(z.origin.x + ob.x, gy, z.origin.z + ob.z);
+  }
+
+  /* ================================================================ camera */
+  updateCamera(dt) {
+    const s = this.state, z = this.activeZone;
+    const gy = z.groundY ? z.groundY(s.px, s.pz) : 0;
+    const camY = gy + z.eyeY + Math.sin(s.bobPhase * 2) * 0.032 * (s.bobAmp / 0.045 || 0) * 0.045 + Math.sin(s.bobPhase) * 0.012;
+    this.camera.position.set(z.origin.x + s.px, camY, z.origin.z + s.pz);
+    const sh = s.tension * 0.010;
+    const shX = Math.sin(this.time * 37.1) * sh, shY = Math.cos(this.time * 29.3) * sh * 0.6;
+    this.camera.rotation.set(s.pitch + shX, s.yaw + shY, Math.sin(this.time * 23.7) * sh * 0.5);
+  }
+
+  updateTitle(dt, t) {
+    this._titleAngle += dt * 0.145;
+    const th = this._titleAngle;
+    const z = this.zones[1];
+    const x = 3.3 * Math.sin(th);
+    const pz = 2.2 + 13.2 * Math.cos(th);
+    const y = 2.08 + 0.28 * Math.sin(th * 2 + 0.5);
+    this.camera.position.set(z.origin.x + x, y, z.origin.z + pz);
+    const tx = z.origin.x + Math.sin(th + 1.15) * 3.0;
+    const ty = 2.25 + Math.sin(th * 1.5) * 0.42;
+    const tz = z.origin.z + pz - 11.5;
+    this.camera.lookAt(tx, ty, tz);
+    this.flash.intensity = 0;
+  }
+
+  animateFragments(t) {
+    const z = this.activeZone;
+    for (let i = 0; i < z.fragments.length; i++) {
+      const f = z.fragments[i];
+      if (f.collected) continue;
+      f.mesh.rotation.y = t * 0.9 + i * 1.3;
+      f.mesh.position.y = f.baseY + Math.sin(t * 1.7 + i * 1.1) * 0.085;
+      if (f.mesh.userData.ring) f.mesh.userData.ring.rotation.z = t * 1.4;
+    }
+  }
+
+  /* ================================================================ main update */
+  update(dt) {
+    this.time += dt;
+    const t = this.time, s = this.state;
+
+    if (s.mode === 'title') {
+      this.updateTitle(dt, t);
+      this.activeZone.update(dt, t, this.ctx());
+      this.animateFragments(t);
+      this.emitHud(dt);
+      this.audio?.update(dt, { tension: 0, mode: 'title', zone: 1 });
+      return;
+    }
+
+    if (s.mode === 'transition') {
+      const tr = s.trans; tr.t += dt;
+      let a;
+      if (tr.t < 0.85) a = tr.t / 0.85;
+      else if (tr.t < 1.15) a = 1;
+      else if (tr.t < 1.85) a = 1 - (tr.t - 1.15) / 0.7;
+      else a = 0;
+      this.cbs.onFade?.(clamp(a, 0, 1), '#05040a');
+      if (!tr.switched && tr.t >= 1.0) {
+        tr.switched = true;
+        this.setActiveZone(tr.to);
+        this.placeAtSpawn();
+        s.tension = 0; s.sanity = Math.min(100, s.sanity + 10);
+        this.audio?.setZone(tr.to);
+      }
+      if (tr.t >= 1.9) {
+        s.mode = 'play'; s.trans = null;
+        this.cbs.onFade?.(0, '#05040a');
+        this.cbs.onMode?.('play');
+      }
+      this.updateCamera(dt);
+      this.activeZone.update(dt, t, this.ctx());
+      this.animateFragments(t);
+      this.emitHud(dt);
+      this.audio?.update(dt, { tension: 0, mode: 'transition', zone: s.zoneIdx });
+      return;
+    }
+
+    if (s.mode === 'ending') {
+      const e = s.ending; e.t += dt;
+      // gentle camera pull toward the white door
+      const z = this.activeZone;
+      const k = Math.min(1, e.t / 1.6);
+      this.camera.position.y += Math.sin(k * Math.PI * 0.5) * 0.0;
+      this.camera.rotation.set(s.pitch, s.yaw, Math.sin(e.t * 0.7) * 0.01);
+      z.update(dt, t, this.ctx());
+      this.animateFragments(t);
+      this.cbs.onFade?.(clamp((e.t - 0.25) / 1.25, 0, 1), '#f7f0e7');
+      if (e.t >= 1.55 && !e.shown) {
+        e.shown = true;
+        s.mode = 'ended';
+        this.cbs.onEnding?.({ time: s.elapsed, total: s.totalCollected, sanity: Math.round(s.sanity), resets: s.resets });
+        this.cbs.onMode?.('ended');
+      }
+      this.emitHud(dt);
+      this.audio?.update(dt, { tension: 0, mode: 'ended', zone: s.zoneIdx });
+      return;
+    }
+
+    if (s.mode === 'ended') {
+      const z = this.activeZone;
+      z.update(dt, t, this.ctx());
+      this.animateFragments(t);
+      return;
+    }
+
+    if (s.mode === 'reset') {
+      const r = s.reset; r.t += dt;
+      let a;
+      if (r.t < 1.15) a = clamp(r.t / 0.35, 0, 1);
+      else if (r.t < 1.9) a = 1 - clamp((r.t - 1.15) / 0.7, 0, 1);
+      else a = 0;
+      this.cbs.onFade?.(clamp(a, 0, 1), '#000000');
+      if (!r.switched && r.t >= 1.05) {
+        r.switched = true;
+        this.placeAtSpawn();
+        s.sanity = 100; s.tension = 0; s.lastDrain = t - 10; s.resets = s.resets;
+      }
+      if (r.t >= 1.9) {
+        s.mode = 'play'; s.reset = null;
+        this.cbs.onFade?.(0, '#000000');
+        this.cbs.onReset?.(false);
+        this.cbs.onMode?.('play');
+      }
+      this.updateCamera(dt);
+      this.activeZone.update(dt, t, this.ctx());
+      this.animateFragments(t);
+      this.emitHud(dt);
+      this.audio?.update(dt, { tension: 0, mode: 'reset', zone: s.zoneIdx });
+      return;
+    }
+
+    if (s.mode === 'play') this.updatePlay(dt, t);
+  }
+
+  updatePlay(dt, t) {
+    const s = this.state, z = this.activeZone;
+    s.elapsed += dt;
+
+    /* ---- movement ---- */
+    let f = 0, st = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) f += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) f -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) st += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) st -= 1;
+    if (this.joy.active) { f += -this.joy.y; st += this.joy.x; }
+    const mag = Math.hypot(f, st);
+    if (mag > 1) { f /= mag; st /= mag; }
+    const running = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.runToggle;
+    const baseSpeed = running ? 5.9 : 3.35;
+    const speed = baseSpeed * (z.id === 1 ? 0.86 : 1) * (s.tension > 0.6 ? 0.88 : 1);
+    const sinY = Math.sin(s.yaw), cosY = Math.cos(s.yaw);
+    const dirX = (-sinY) * f + cosY * st;
+    const dirZ = (-cosY) * f + (-sinY) * st;
+    const k = 1 - Math.exp(-dt * 11);
+    s.vx += (dirX * speed - s.vx) * k;
+    s.vz += (dirZ * speed - s.vz) * k;
+    if (Math.abs(s.vx) < 0.002) s.vx = 0;
+    if (Math.abs(s.vz) < 0.002) s.vz = 0;
+
+    const moveDist = Math.hypot(s.vx, s.vz) * dt;
+    const sub = Math.max(1, Math.ceil(moveDist / 0.13));
+    const dx = (s.vx * dt) / sub, dz = (s.vz * dt) / sub;
+    for (let i = 0; i < sub; i++) {
+      if (dx !== 0) { const nx = s.px + dx; if (!this.blockedAt(nx, s.pz)) s.px = nx; else s.vx *= 0.15; }
+      if (dz !== 0) { const nz = s.pz + dz; if (!this.blockedAt(s.px, nz)) s.pz = nz; else s.vz *= 0.15; }
+    }
+
+    /* ---- head bob + footsteps ---- */
+    const spd = Math.hypot(s.vx, s.vz);
+    if (spd > 0.25) {
+      s.bobPhase += dt * (4.2 + spd * 0.95);
+      s.bobAmp += (Math.min(1, spd / 5.5) * 0.045 - s.bobAmp) * Math.min(1, dt * 6);
+      s.stepAcc += spd * dt;
+      const stride = running ? 1.45 : 1.0;
+      if (s.stepAcc > stride) {
+        s.stepAcc = 0;
+        this.audio?.footstep(z.surface, running);
+        // walking stirs ripples in the pool (extra tension beats) — handled by visual water
+      }
+    } else {
+      s.bobAmp += (0 - s.bobAmp) * Math.min(1, dt * 6);
+    }
+
+    /* ---- flashlight ---- */
+    const targetI = s.flashlight ? 60 : 0;
+    this.flash.intensity += (targetI - this.flash.intensity) * Math.min(1, dt * 9);
+
+    /* ---- camera ---- */
+    this.updateCamera(dt);
+
+    /* ---- zone animation ---- */
+    z.update(dt, t, this.ctx());
+    this.animateFragments(t);
+
+    /* ---- nearest fragment + prompt ---- */
+    let near = null, nearD = 1e9;
+    for (const fr of z.fragments) {
+      if (fr.collected) continue;
+      const d = Math.hypot(fr.x - s.px, fr.z - s.pz);
+      if (d < nearD) { nearD = d; near = fr; }
+    }
+    this.nearestFrag = near ? { frag: near, dist: nearD } : null;
+    const doorDist = Math.hypot(z.door.x - s.px, z.door.z - s.pz);
+    const c = this.countCollected(z);
+    let prompt = '', target = null;
+    if (near && nearD < 2.5) { prompt = 'E · 기억의 조각 줍기'; target = 'frag'; }
+    else if (doorDist < z.door.r) {
+      if (c >= 4) { prompt = z.id === 2 ? 'E · 문을 열고 깨어나기' : 'E · 문 열기'; target = 'door'; }
+      else { prompt = `E · 잠긴 문 (기억의 조각 ${c}/4)`; target = 'doorLocked'; }
+    }
+    this.interactTarget = target;
+    if (prompt !== this.promptText) {
+      this.promptText = prompt;
+      this.cbs.onPrompt?.(prompt);
+    }
+
+    /* ---- observer ---- */
+    const ob = s.observer;
+    let drain = 0;
+    if (!ob.active) {
+      ob.timer -= dt;
+      if (ob.timer <= 0) { ob.timer = 5.5 + Math.random() * 5; this.trySpawnObserver(); }
+      this.observerSeen = false; this.observerDrain = 0; this.observerDist = 999;
+    } else {
+      const od = Math.hypot(ob.x - s.px, ob.z - s.pz);
+      this.observerDist = od;
+      const seen = this.spotVisible(ob.x, ob.z);
+      this.observerSeen = seen;
+      if (seen) { ob.lookTimer += dt; ob.unseenTimer = 0; }
+      else { ob.unseenTimer += dt; ob.lookTimer = Math.max(0, ob.lookTimer - dt * 2.5); }
+
+      if (seen) drain = 4.5 + (ob.lookTimer > 2.2 ? 8.5 : 0) + (od < 8 ? 10 : 0);
+      else if (od < 5.5) drain = 9;
+
+      if (ob.unseenTimer > 1.1) {
+        ob.unseenTimer = 0;
+        if (Math.random() < 0.5) this.despawnObserver(); else this.relocateObserver();
+      }
+      if (od < 1.75 && ob.active) {
+        // it reached you — hard sanity hit, vanishes in a burst of static
+        drain = Math.max(drain, 30);
+        s.sanity = Math.max(0, s.sanity - 8);
+        this.audio?.glitch?.();
+        this.despawnObserver();
+        ob.timer = 4.5;
+      }
+      if (ob.active) {
+        const gy = z.observerGround ? z.observerGround(ob.x, ob.z) : (z.observerY || 0);
+        ob.mesh.position.set(z.origin.x + ob.x, gy + Math.sin(t * 0.9) * 0.02, z.origin.z + ob.z);
+        ob.mesh.rotation.y = Math.atan2(s.px - ob.x, s.pz - ob.z);
+        ob.mesh.scale.setScalar(z.id === 1 ? 1.06 : 1.0);
+      }
+    }
+    this.observerDrain = drain;
+
+    /* ---- sanity & tension ---- */
+    if (drain > 0) {
+      s.sanity = Math.max(0, s.sanity - drain * dt);
+      s.lastDrain = t;
+      if (Math.random() < dt * 1.2) this.audio?.glitch?.();
+    } else if (t - s.lastDrain > 0.8) {
+      s.sanity = Math.min(100, s.sanity + 8.5 * dt);
+    }
+    let targetT = 0;
+    if (ob.active) {
+      if (this.observerSeen) targetT = clamp(0.30 + Math.min(0.55, ob.lookTimer / 4.5) + (this.observerDist < 8 ? 0.25 : 0), 0, 1);
+      else targetT = this.observerDist < 7 ? 0.45 : 0.14;
+    }
+    s.tension += (targetT - s.tension) * Math.min(1, dt * (targetT > s.tension ? 3.2 : 1.3));
+
+    if (s.sanity <= 0) { this.triggerReset(); }
+
+    this.emitHud(dt);
+    this.audio?.update(dt, { tension: s.tension, mode: 'play', zone: z.id });
+  }
+
+  ctx() {
+    return {
+      px: this.state.px, pz: this.state.pz,
+      poolLights: this.poolLights, audio: this.audio,
+      camera: this.camera,
+    };
+  }
+
+  /* ================================================================ HUD */
+  getHud() {
+    const s = this.state, z = this.activeZone;
+    let nd = 1e9, ndx = 0, ndz = 0;
+    for (const f of z.fragments) {
+      if (f.collected) continue;
+      const dx = f.x - s.px, dz = f.z - s.pz, d = Math.hypot(dx, dz);
+      if (d < nd) { nd = d; ndx = dx; ndz = dz; }
+    }
+    const ddx = z.door.x - s.px, ddz = z.door.z - s.pz;
+    const doorDist = Math.hypot(ddx, ddz);
+    // guide target: nearest fragment while any remain, otherwise the door
+    let tdx = ddx, tdz = ddz;
+    if (nd < 1e8) { tdx = ndx; tdz = ndz; }
+    const targetDist = Math.hypot(tdx, tdz);
+    let relCss = null;
+    if (targetDist > 0.001) {
+      const yawT = Math.atan2(-tdx, -tdz);
+      let rel = yawT - s.yaw;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      relCss = -rel;
+    }
+    return {
+      mode: s.mode, zoneIdx: z.id, kicker: z.kicker, name: z.name, sub: z.sub,
+      collected: this.countCollected(z), total: 4, totalCollected: s.totalCollected,
+      sanity: s.sanity, tension: s.tension, elapsed: s.elapsed,
+      flashlight: s.flashlight, muted: s.muted,
+      prompt: this.promptText,
+      nearestDist: nd < 1e8 ? nd : null, nearestAngle: relCss,
+      targetDist, targetAngle: relCss, doorDist,
+      observerActive: s.observer.active, observerSeen: this.observerSeen,
+      target: this.interactTarget,
+      resets: s.resets,
+    };
+  }
+
+  emitHud(dtOrForce) {
+    if (dtOrForce === true) { this.cbs.onHud?.(this.getHud()); this._hudAcc = 0; return; }
+    this._hudAcc += dtOrForce;
+    if (this._hudAcc >= 0.08) { this._hudAcc = 0; this.cbs.onHud?.(this.getHud()); }
+  }
+
+  /* ================================================================ loop */
+  startLoop() {
+    this.clock.start();
+    const tick = () => {
+      this.raf = requestAnimationFrame(tick);
+      const dt = Math.min(0.1, this.clock.getDelta());
+      try { this.update(dt); } catch (err) { console.error(err); }
+      this.renderer.render(this.scene, this.camera);
+      this.frames++;
+      if (!this.ready && this.frames >= 3) {
+        this.ready = true;
+        window.__ready = true;
+        this.cbs.onReady?.();
+      }
+    };
+    tick();
+  }
+
+  /* ================================================================ test hooks */
+  getState() {
+    const s = this.state;
+    return {
+      mode: s.mode, zoneIdx: s.zoneIdx, px: s.px, pz: s.pz, yaw: s.yaw, pitch: s.pitch,
+      sanity: s.sanity, tension: s.tension, flashlight: s.flashlight, muted: s.muted,
+      elapsed: s.elapsed, totalCollected: s.totalCollected, resets: s.resets,
+      collected: this.activeZone.fragments.map((f) => f.collected),
+      door: { ...this.activeZone.door, group: undefined, sign: undefined },
+      observer: { active: s.observer.active, x: s.observer.x, z: s.observer.z, seen: this.observerSeen, dist: this.observerDist, lookTimer: s.observer.lookTimer },
+      cam: this.camera.position.toArray(),
+      frames: this.frames,
+      prompt: this.promptText, target: this.interactTarget,
+      spawn: { ...this.activeZone.spawn },
+      fragments: this.activeZone.fragments.map((f) => ({ x: f.x, z: f.z, collected: f.collected })),
+    };
+  }
+}

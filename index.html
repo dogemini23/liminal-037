@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#07080d">
+  <title>LIMINAL : 037 — 꿈결의 복도</title>
+  <meta name="description" content="노란 복도(Level 0), 수영장 홀(Level 37), 파스텔 들판. 흩어진 기억의 조각을 모아 백룸 속 꿈에서 깨어나는 1인칭 3D 드림코어 탐험 공포 게임">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-mode="title" data-zone="1" data-flash="on">
+<div id="app">
+  <canvas id="scene" aria-label="드림코어 백룸 3D 장면"></canvas>
+
+  <!-- VHS / camcorder overlays -->
+  <div id="fx-chroma" class="fx" aria-hidden="true"></div>
+  <div id="fx-vignette" class="fx" aria-hidden="true"></div>
+  <div id="fx-scanlines" class="fx" aria-hidden="true"></div>
+  <div id="fx-grain" class="fx" aria-hidden="true"></div>
+  <div id="fx-glitch" class="fx" aria-hidden="true"></div>
+
+  <!-- ============ HUD (in-game) ============ -->
+  <div id="hud" aria-hidden="false">
+    <section class="hud-tl">
+      <div class="zone-kicker" id="zoneKicker">LEVEL 0</div>
+      <div class="zone-name" id="zoneName">노란 복도</div>
+      <div class="zone-sub" id="zoneSub">THE LOBBY</div>
+      <div class="frag-row">
+        <span class="frag-label">기억의 조각</span>
+        <span class="pips" id="fragPips"><i></i><i></i><i></i><i></i></span>
+        <span class="frag-count" id="fragCount">0/4</span>
+      </div>
+      <div class="objective"><span id="hintArrow">▲</span><span id="objective">가까운 기억의 조각을 찾아라</span></div>
+    </section>
+
+    <section class="hud-tr">
+      <div class="rec-line"><span class="rec-dot"></span><span>REC</span><span id="timecode">00:00:00:00</span></div>
+      <div class="cam-line"><span id="batteryBars">▮▮▮▮</span> <span id="batteryPct">100%</span> · <span id="flashState">LIGHT ON</span></div>
+      <div class="san-row"><span class="san-label">안정도</span><div class="san-bar" id="sanBarWrap"><i id="sanBar"></i></div><span id="sanPct">100</span></div>
+      <div class="vhs-play">▶ PLAY&nbsp;&nbsp;SP&nbsp;&nbsp;VHS-C</div>
+    </section>
+
+    <div id="crosshair" aria-hidden="true"></div>
+    <div id="prompt" class="hidden" role="status"></div>
+
+    <section class="hud-bl" id="hudKeys">
+      <div><kbd>WASD</kbd> 이동 · <kbd>Shift</kbd> 달리기 · <kbd>F</kbd> 라이트 · <kbd>E</kbd> 상호작용 · <kbd>M</kbd> 음소거 · <kbd>클릭</kbd> 시점 고정</div>
+    </section>
+
+    <!-- mobile controls -->
+    <div id="mobileControls">
+      <div id="joyBase" aria-label="이동 조이스틱"><div id="joyKnob"></div></div>
+      <div class="mbtns">
+        <button type="button" id="btnRun">RUN</button>
+        <button type="button" id="btnLight">LIGHT</button>
+        <button type="button" id="btnInteract">E</button>
+      </div>
+    </div>
+
+    <div id="zoneBanner" aria-live="polite">
+      <div class="zb-kicker" id="zbKicker">NOW ENTERING</div>
+      <div class="zb-title" id="zbTitle">LEVEL 37</div>
+      <div class="zb-sub" id="zbSub">POOLROOMS</div>
+    </div>
+  </div>
+
+  <div id="toast" role="status"></div>
+
+  <!-- ============ Title ============ -->
+  <div id="titleScreen">
+    <div class="title-inner">
+      <div class="t-kicker">● REC &nbsp;·&nbsp; VHS-C &nbsp;·&nbsp; SP &nbsp;·&nbsp; 03:07 AM</div>
+      <h1 class="t-logo">LIMINAL <span>: 037</span></h1>
+      <div class="t-sub">꿈결의 복도</div>
+      <p class="t-desc">눈을 뜨니 낯선 노란 복도, 잔잔한 수영장 홀, 그리고 파스텔빛 들판이 이어져 있었다.<br>흩어진 <b>기억의 조각</b>을 모아, 이 꿈에서 깨어나야 한다.</p>
+      <div class="t-actions">
+        <button type="button" id="btnStart" class="btn primary"><span><span class="b-ico">▶</span>&nbsp; 들어가기</span><small>처음부터 · LEVEL 0</small></button>
+        <button type="button" id="btnPool" class="btn"><span>수영장 홀 바로 보기</span><small>LEVEL 37</small></button>
+        <button type="button" id="btnField" class="btn"><span>파스텔 들판 바로 보기</span><small>DREAM FINALE</small></button>
+      </div>
+      <div class="t-foot">WASD 이동 · 마우스 시점 · Shift 달리기 · F 라이트 · E 상호작용 · M 음소거<br>모바일: 좌측 조이스틱 + 우측 드래그 + RUN / LIGHT / E 버튼</div>
+    </div>
+    <div class="t-cam">● LIVE CAMCORDER VIEW</div>
+  </div>
+
+  <!-- ============ Ending ============ -->
+  <div id="endingScreen">
+    <div class="end-inner">
+      <div class="t-kicker">TAPE END&nbsp;&nbsp;·&nbsp;&nbsp;SIGNAL RESTORED</div>
+      <h2>깨어남</h2>
+      <p>하얀 문 너머로 꿈의 복도가 천천히 눈을 감는다.<br>당신은 다시 이쪽 세계로 돌아왔다.</p>
+      <div class="end-stats" id="endStats"></div>
+      <div class="t-actions">
+        <button type="button" id="btnAgain" class="btn primary"><span>다시 꿈꾸기</span></button>
+        <button type="button" id="btnTitle" class="btn"><span>타이틀로</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ Sanity reset ============ -->
+  <div id="resetScreen">
+    <div class="reset-inner">
+      <div class="t-kicker">SIGNAL LOST</div>
+      <h2>다시 꿈속으로…</h2>
+    </div>
+  </div>
+
+  <!-- fade -->
+  <div id="fade" aria-hidden="true"></div>
+
+  <!-- loading -->
+  <div id="loading">
+    <div class="load-box">
+      <div class="load-kicker">DREAM ARCHIVE&nbsp;&nbsp;·&nbsp;&nbsp;TAPE 037</div>
+      <div class="load-title">LIMINAL : 037</div>
+      <div class="load-sub">꿈결의 복도를 그리는 중…</div>
+      <div class="load-bar"><i></i></div>
+      <div class="load-note">절차 생성 텍스처 · 100% 로컬 렌더링</div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
