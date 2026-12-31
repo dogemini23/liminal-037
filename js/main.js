@@ -282,6 +282,8 @@ window.__dream = {
     door: { x: z.door.x, z: z.door.z, r: z.door.r },
     observerSpots: z.observerSpots.map((s) => ({ ...s })),
     colliders: z.colliders.length,
+    triggers: (z.triggers || []).map((t) => ({ id: t.id, x: t.x, z: t.z, r: t.r, angle: t.angle || 0, targetAngle: t.targetAngle || 0 })),
+    stats: z.stats || null,
   })),
   getAudioState: () => ({ hasCtx: !!audio.ctx, state: audio.ctx ? audio.ctx.state : 'none', muted: audio.muted, zone: audio.zone, tension: audio.tension }),
 };

@@ -32,6 +32,7 @@ uniform float uTime;
 uniform float uGlitch;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uRim;
 varying vec2 vUv;
 varying float vFogDepth;
 float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -63,10 +64,14 @@ void main() {
   float feather = smoothstep(0.98, 0.42, rr);
   float er = fbm(vUv * vec2(9.0, 16.0) + vec2(t * 0.12, t * 0.05));
   float core = aC * feather;
-  float alpha = core * (0.70 + 0.60 * er);
-  float halo = smoothstep(0.86, 0.20, rr) * 0.26 * (0.55 + 0.9 * er) * (1.0 - core * 0.7);
+  float alpha = core * (0.86 + 0.42 * er);
+  float halo = smoothstep(0.86, 0.20, rr) * 0.22 * (0.55 + 0.9 * er) * (1.0 - core * 0.7);
   float A = clamp(alpha + halo, 0.0, 1.0);
   vec3 col = vec3(0.002, 0.003, 0.008);
+  /* v7 — cold backlight rim: the feathered silhouette edge catches the light behind it
+   * (teal-white rim around a pitch-black core = the reel's backlit shadow figure) */
+  float rim = 4.0 * aC * (1.0 - aC) * feather;
+  col += vec3(0.50, 0.88, 1.0) * rim * uRim * (0.45 + 0.55 * er);
   col += vec3(1.0, 0.12, 0.35) * max(0.0, aR - aC) * feather * uGlitch * 1.4;
   col += vec3(0.15, 0.80, 1.0) * max(0.0, aB - aC) * feather * uGlitch * 1.4;
   if (sl > 0.5) col += vec3(0.05, 0.08, 0.10) * (0.5 + 0.5 * hash21(vec2(slice, tSlot + 3.0)));
@@ -162,7 +167,7 @@ export class DreamEngine {
       if (z.sun && z.sun.shadow) {
         z.sun.shadow.mapSize.set(shSize, shSize);
         if (!this.soft && !this.lowPower) {
-          z.sun.shadow.radius = z.id === 2 ? 3.2 : 2.6;
+          z.sun.shadow.radius = z.id === 2 ? 3.2 : z.id === 0 ? 2.4 : 2.6;
           z.sun.shadow.bias *= 0.65;
           z.sun.shadow.normalBias *= 0.8;
         }
@@ -191,6 +196,7 @@ export class DreamEngine {
         uGlitch: { value: 0 },
         uFogColor: { value: new THREE.Color(0x000000) },
         uFogDensity: { value: 0.02 },
+        uRim: { value: 0 },
       },
       vertexShader: OBSERVER_VERT, fragmentShader: OBSERVER_FRAG,
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
@@ -199,6 +205,21 @@ export class DreamEngine {
     this.observerMesh.visible = false;
     this.observerMesh.renderOrder = 5;
     this.scene.add(this.observerMesh);
+
+    /* v7 — Observer backlight: a cold cyan-white halo sprite hangs just behind the figure and a real
+     * point light sits behind it (away from the viewer), so walls, fog and the wet floor catch the glow
+     * while the figure itself reads as a solid pitch-black silhouette. Animated per frame in updatePlay. */
+    this.observerHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.tex.glow, color: new THREE.Color().setRGB(0.42, 1.08, 1.30), transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true, toneMapped: false, fog: false,
+    }));
+    this.observerHalo.scale.set(4.4, 5.6, 1);
+    this.observerHalo.visible = false;
+    this.observerHalo.renderOrder = 4;
+    this.scene.add(this.observerHalo);
+    this.observerBacklight = new THREE.PointLight(0x9fe4ff, 0, 11, 2);
+    this.observerBacklight.visible = false;
+    this.scene.add(this.observerBacklight);
 
     /* ---- state ---- */
     this.state = {
@@ -238,12 +259,15 @@ export class DreamEngine {
     this.setReflectionSize();
   }
 
-  /* half-resolution planar reflection target, matched to the current drawing buffer */
+  /* half-resolution planar reflection target, matched to the current drawing buffer (Zone 0 wet corridor + Zone 1 pool) */
   setReflectionSize() {
-    const z = this.zones && this.zones[1];
-    if (!z || !z.reflection) return;
+    if (!this.zones) return;
     this.renderer.getDrawingBufferSize(_bufSize);
-    z.reflection.rt.setSize(Math.max(64, Math.floor(_bufSize.x * 0.5)), Math.max(64, Math.floor(_bufSize.y * 0.5)));
+    for (const z of this.zones) {
+      const rf = z.reflection;
+      if (!rf) continue;
+      rf.rt.setSize(Math.max(64, Math.floor(_bufSize.x * 0.6)), Math.max(64, Math.floor(_bufSize.y * 0.6)));
+    }
   }
 
   /* planar mirror pass for the pool water: mirror camera below the water line (y = planeY), clip everything
@@ -276,12 +300,13 @@ export class DreamEngine {
     rf.textureMatrix.multiply(rcam.matrixWorldInverse);
     /* clip everything below the water plane; hide the water surface itself from its own mirror view */
     this._clipPlane.constant = -(planeY - 0.015);
-    rf.mesh.visible = false;
+    const hideList = rf.hide || [rf.mesh];
+    for (const m of hideList) m.visible = false;
     r.setRenderTarget(rf.rt);
     r.clear();
     r.render(this.scene, rcam);
     r.setRenderTarget(null);
-    rf.mesh.visible = true;
+    for (const m of hideList) m.visible = true;
     this._clipPlane.constant = 1e6;
   }
 
@@ -290,6 +315,8 @@ export class DreamEngine {
     const s = this.state;
     s.mode = 'title';
     s.observer.active = false; this.observerMesh.visible = false;
+    this.observerHalo.visible = false; this.observerBacklight.visible = false;
+    this.observerHalo.material.opacity = 0; this.observerBacklight.intensity = 0;
     this.flash.intensity = 0;
     if (this.flashHaze) this.flashHaze.material.opacity = 0;
     this.setActiveZone(1, true);
@@ -308,6 +335,7 @@ export class DreamEngine {
     s.mode = 'play';
     s.flashlight = true;
     this.despawnObserver();
+    for (const zz of this.zones) zz.resetTriggers?.();
     s.observer.timer = 5.5;
     this.camera.fov = PLAY_FOV; this.camera.updateProjectionMatrix();
     this.setActiveZone(zoneIdx);
@@ -512,6 +540,8 @@ export class DreamEngine {
     const was = ob.active;
     ob.active = false; ob.mesh.visible = false;
     ob.timer = 5 + Math.random() * 4; ob.lookTimer = 0; ob.unseenTimer = 0;
+    this.observerHalo.visible = false; this.observerBacklight.visible = false;
+    this.observerHalo.material.opacity = 0; this.observerBacklight.intensity = 0;
     if (was) this.cbs.onObserver?.(false);
   }
 
@@ -548,11 +578,27 @@ export class DreamEngine {
   updateCamera(dt) {
     const s = this.state, z = this.activeZone;
     const gy = z.groundY ? z.groundY(s.px, s.pz) : 0;
-    const camY = gy + z.eyeY + Math.sin(s.bobPhase * 2) * 0.032 * (s.bobAmp / 0.045 || 0) * 0.045 + Math.sin(s.bobPhase) * 0.012;
+    const step = clamp(s.bobAmp / 0.045, 0, 1);
+    const camY = gy + z.eyeY + Math.sin(s.bobPhase * 2) * 0.012 * step + Math.sin(s.bobPhase) * 0.008 * (0.35 + 0.65 * step);
     this.camera.position.set(z.origin.x + s.px, camY, z.origin.z + s.pz);
     const sh = s.tension * 0.010;
     const shX = Math.sin(this.time * 37.1) * sh, shY = Math.cos(this.time * 29.3) * sh * 0.6;
-    this.camera.rotation.set(s.pitch + shX, s.yaw + shY, Math.sin(this.time * 23.7) * sh * 0.5);
+    /* v7 — handheld camcorder: three incommensurate sine stacks on roll / pitch / yaw, scaled by
+     * walking speed (running sways more, footsteps add a step-synced roll) plus a quiet breathing
+     * drift while standing still. Amplitudes stay tiny (<= ~1.1deg) so it reads as a held camera, not motion sickness. */
+    const t = this.time;
+    const moveK = clamp(Math.hypot(s.vx, s.vz) / 5.5, 0, 1.25);
+    const wR = Math.sin(t * 1.31) * 0.55 + Math.sin(t * 2.17 + 1.2) * 0.30 + Math.sin(t * 3.71 + 0.4) * 0.15;
+    const wP = Math.sin(t * 1.67 + 0.8) * 0.50 + Math.sin(t * 2.63 + 2.1) * 0.32 + Math.sin(t * 4.33) * 0.18;
+    const wY = Math.sin(t * 1.93 + 2.2) * 0.50 + Math.sin(t * 2.87 + 0.3) * 0.30 + Math.sin(t * 5.11 + 1.0) * 0.20;
+    const rollA = (0.0050 + 0.0115 * moveK) * (z.id === 1 ? 0.85 : 1);
+    const pitchA = 0.0032 + 0.0060 * moveK;
+    const yawA = 0.0038 + 0.0052 * moveK;
+    const breath = (Math.sin(t * 1.05) * 0.4 + Math.sin(t * 1.6 + 0.7) * 0.25) * 0.0012 * (1 - Math.min(1, moveK));
+    const handRoll = wR * rollA + Math.sin(s.bobPhase) * 0.020 * step;
+    const handPitch = wP * pitchA + Math.sin(s.bobPhase * 2 + 0.7) * 0.0075 * step + breath;
+    const handYaw = wY * yawA + Math.sin(s.bobPhase) * 0.007 * step;
+    this.camera.rotation.set(s.pitch + shX + handPitch, s.yaw + shY + handYaw, Math.sin(t * 23.7) * sh * 0.5 + handRoll);
   }
 
   updateTitle(dt, t) {
@@ -729,8 +775,9 @@ export class DreamEngine {
       s.bobAmp += (0 - s.bobAmp) * Math.min(1, dt * 6);
     }
 
-    /* ---- flashlight (v6: gentler camcorder fill in the lobby so the fluorescent ceiling lamps do the lighting, like the target photo) ---- */
-    const targetI = s.flashlight ? (z.id === 0 ? 30 : 60) : 0;
+    /* ---- flashlight (v7: in the lobby the camcorder light is only a gentle fill (11) so the dead/lit troffer
+     * pools, the cool moon-directional key + its shadows and the trigger-door light carry the low-key scene) ---- */
+    const targetI = s.flashlight ? (z.id === 0 ? 4.5 : 60) : 0;
     this.flash.intensity += (targetI - this.flash.intensity) * Math.min(1, dt * 9);
     if (this.flashHaze) {
       const fl = clamp(this.flash.intensity / 60, 0, 1);
@@ -789,7 +836,7 @@ export class DreamEngine {
         ob.unseenTimer = 0;
         if (Math.random() < 0.5) this.despawnObserver(); else this.relocateObserver();
       }
-      if (od < 1.75 && ob.active) {
+      if (ob.active && od < 1.75) {
         // it reached you — hard sanity hit, vanishes in a burst of static
         drain = Math.max(drain, 30);
         s.sanity = Math.max(0, s.sanity - 8);
@@ -802,6 +849,26 @@ export class DreamEngine {
         ob.mesh.position.set(z.origin.x + ob.x, gy + Math.sin(t * 0.9) * 0.02, z.origin.z + ob.z);
         ob.mesh.rotation.y = Math.atan2(s.px - ob.x, s.pz - ob.z);
         ob.mesh.scale.setScalar(z.id === 1 ? 1.06 : 1.0);
+        /* v7 backlight — halo just behind the figure, cold point light behind it (away from the viewer) */
+        const bx = s.px - ob.x, bz = s.pz - ob.z;
+        const bl = Math.hypot(bx, bz) || 1;
+        const ux = bx / bl, uz = bz / bl; // observer → player
+        const ox = z.origin.x + ob.x, oz = z.origin.z + ob.z;
+        this.observerHalo.visible = true;
+        this.observerHalo.position.set(ox - ux * 0.62, gy + 1.52, oz - uz * 0.62);
+        const hs = (3.4 + Math.min(3.4, ob.lookTimer * 0.55) + (seen ? 0.7 : 0)) * (z.id === 1 ? 1.15 : 1.0);
+        this.observerHalo.scale.set(hs, hs * 1.32, 1);
+        const haloA = seen ? (0.50 + 0.34 * clamp(ob.lookTimer / 2.2, 0, 1) + (od < 8 ? 0.14 : 0)) : 0.24;
+        this.observerHalo.material.opacity += (haloA - this.observerHalo.material.opacity) * Math.min(1, dt * 4.5);
+        this.observerBacklight.visible = true;
+        this.observerBacklight.position.set(ox - ux * 0.66, gy + 1.58, oz - uz * 0.66);
+        const lg = seen ? (7.2 + 3.2 * clamp(ob.lookTimer / 2.2, 0, 1)) : 3.2;
+        this.observerBacklight.intensity += (lg - this.observerBacklight.intensity) * Math.min(1, dt * 4.5);
+      } else {
+        this.observerHalo.visible = false;
+        this.observerBacklight.visible = false;
+        this.observerHalo.material.opacity = 0;
+        this.observerBacklight.intensity = 0;
       }
     }
     this.observerDrain = drain;
@@ -832,6 +899,7 @@ export class DreamEngine {
       px: this.state.px, pz: this.state.pz,
       poolLights: this.poolLights, audio: this.audio,
       camera: this.camera,
+      mode: this.state.mode,
     };
   }
 
@@ -914,7 +982,17 @@ export class DreamEngine {
 
     const om = this.observerMat.uniforms;
     om.uTime.value = t;
-    om.uGlitch.value = clamp(glitch * 1.2, 0, 1);
+    /* v7 — the RGB-slice glitch is no longer constant: the figure stays a clean black silhouette
+     * while far/just noticed; it only tears when you keep staring (lookTimer > ~1.4 s) or get close (< ~7 m). */
+    const ob = s.observer;
+    let obsGlitch = 0;
+    if (ob.active && s.mode === 'play') {
+      const lookP = clamp((ob.lookTimer - 1.4) / 2.4, 0, 1);
+      const nearP = clamp((7.0 - this.observerDist) / 4.0, 0, 1);
+      obsGlitch = clamp(Math.max(lookP, nearP * 0.9) + glitch * 0.10, 0, 1);
+    }
+    om.uGlitch.value = obsGlitch;
+    om.uRim.value = ob.active ? (0.55 + 0.45 * clamp(ob.lookTimer / 2.5, 0, 1)) : 0;
     om.uFogColor.value.set(z.fog.color);
     om.uFogDensity.value = z.fog.density;
 
@@ -939,6 +1017,9 @@ export class DreamEngine {
       prompt: this.promptText, target: this.interactTarget,
       spawn: { ...this.activeZone.spawn },
       fragments: this.activeZone.fragments.map((f) => ({ x: f.x, z: f.z, collected: f.collected })),
+      triggers: (this.activeZone.triggers || []).map((tr) => ({ id: tr.id, x: tr.x, z: tr.z, r: tr.r, triggered: !!tr.triggered, angle: tr.angle || 0, target: tr.targetAngle || 0 })),
+      wet: this.activeZone.reflection ? { planeY: this.activeZone.reflection.planeY, active: !!this.reflections } : null,
+      hand: { roll: this.camera.rotation.z, pitch: this.camera.rotation.x, yaw: this.camera.rotation.y },
     };
   }
 }

@@ -277,6 +277,21 @@ export class DreamAudio {
     this._tone({ type: 'triangle', f0: 587.33, dur: 1.3, peak: 0.05, delay: 0.62, dest: this.reverb });
   }
 
+  /* v7 trigger volume — an old side-room door creaks open on its own + a cold draught sighs out */
+  sideDoorCreak(vol = 1.0) {
+    if (!this.ctx) return;
+    const v = Math.max(0.15, Math.min(1.2, vol));
+    /* low hinge groan: slow pitch-bending saw through a resonant band */
+    this._tone({ type: 'sawtooth', f0: 92, f1: 148, dur: 1.15, peak: 0.055 * v, attack: 0.12, filter: { type: 'bandpass', freq: 420, q: 4.5 }, dest: this.reverb });
+    /* squeak chirps riding on the hinge friction */
+    this._tone({ type: 'triangle', f0: 640, f1: 880, dur: 0.34, peak: 0.020 * v, attack: 0.06, delay: 0.08, filter: { type: 'bandpass', freq: 1200, q: 6 }, dest: this.reverb });
+    this._tone({ type: 'triangle', f0: 760, f1: 590, dur: 0.42, peak: 0.016 * v, attack: 0.08, delay: 0.46, filter: { type: 'bandpass', freq: 1050, q: 5 }, dest: this.reverb });
+    /* rushing cold air from the opened room */
+    this._noiseBurst({ dur: 1.6, peak: 0.050 * v, attack: 0.24, type: 'bandpass', freq: 520, q: 0.45, dest: this.reverb, delay: 0.16 });
+    /* soft latch clunk at the end of the swing */
+    this._tone({ type: 'sine', f0: 120, f1: 62, dur: 0.14, peak: 0.05 * v, delay: 1.1, dest: this.reverb });
+  }
+
   transition() {
     if (!this.ctx) return;
     this._noiseBurst({ dur: 1.4, peak: 0.08, attack: 0.4, type: 'bandpass', freq: 1200, q: 0.4, dest: this.reverb });

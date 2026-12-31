@@ -19,6 +19,9 @@ import {
   createOutletPlateTexture, createSwitchPlateTexture, createVentGrilleTexture,
   createGrateTexture, createRoundVentTexture, createLensDiffuserTexture,
   createCardboardTexture, createGrimeStreakTexture, createSoilTexture,
+  createCrackDecalTexture, createPeelPaintDecalTexture, createWaterStainDecalTexture,
+  createPaperDebrisTexture, createTileShardTexture, createDustDecalTexture,
+  createDoorwayGlowTexture, createRoomPlateTexture, createMistTexture,
 } from './textures.js';
 
 export const EYE = 1.62;
@@ -247,6 +250,96 @@ function makeExitDoor(tex, { w = 1.04, h = 2.1, frameColor = 0x6b5a33, emissive 
 }
 
 /* ====================================================================== */
+/*  v7 REEL 10-TECH HELPERS — decals · light shafts · hinged trigger door · puddles */
+/* ====================================================================== */
+
+/* surface-hugging decal material: transparent, depthWrite off, polygonOffset kills z-fighting */
+function makeDecalMat(map, { opacity = 1, color = 0xffffff, roughness = 0.94, metalness = 0.0 } = {}) {
+  return new THREE.MeshStandardMaterial({
+    map, color, transparent: true, opacity, depthWrite: false, roughness, metalness, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+}
+
+/* horizontal (floor) decal matrix — plane lying flat, rotated yaw inside the floor plane */
+function floorDecalM(x, y, z, yaw, w, d) {
+  const e = new THREE.Euler(-Math.PI / 2, yaw, 0, 'YXZ');
+  return new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromEuler(e),
+    new THREE.Vector3(w, d, 1),
+  );
+}
+
+/* additive volumetric light shaft — crossed planes with soft sides, source-bright gradient, drifting dust
+ * striations, near-camera fade and inverse-exponential fog so beams thicken in mist (reel ④) */
+const SHAFT_VERT = /* glsl */`
+varying vec2 vUv;
+varying vec3 vWorld;
+void main() {
+  vUv = uv;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorld = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+const SHAFT_FRAG = /* glsl */`
+precision highp float;
+uniform vec3 uColor;
+uniform float uOpacity;
+uniform float uTime;
+uniform float uFogDensity;
+uniform float uSeed;
+varying vec2 vUv;
+varying vec3 vWorld;
+float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+void main() {
+  float side = smoothstep(0.0, 0.34, vUv.x) * smoothstep(1.0, 0.66, vUv.x);
+  float along = smoothstep(0.0, 0.14, vUv.y) * (0.20 + 0.80 * pow(vUv.y, 1.35));
+  float n = vnoise(vec2(vUv.x * 5.0 + uSeed, vUv.y * 2.2 - uTime * 0.11 + uSeed)) * 0.62
+          + vnoise(vec2(vUv.x * 11.0 - uSeed, vUv.y * 4.6 - uTime * 0.19)) * 0.38;
+  float streak = 0.72 + 0.28 * n;
+  float d = length(vWorld - cameraPosition);
+  float nearF = smoothstep(0.30, 1.40, d);
+  float depthF = exp(-uFogDensity * uFogDensity * d * d * 0.42);
+  float a = side * along * streak * uOpacity * nearF * depthF;
+  gl_FragColor = vec4(uColor, clamp(a, 0.0, 1.0));
+}
+`;
+function makeShaftMat(color, opacity, fogDensity, seed = 0) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color().setRGB(color[0], color[1], color[2]) },
+      uOpacity: { value: opacity }, uTime: { value: 0 },
+      uFogDensity: { value: fogDensity }, uSeed: { value: seed },
+    },
+    vertexShader: SHAFT_VERT, fragmentShader: SHAFT_FRAG,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    toneMapped: false, fog: false,
+  });
+}
+/* adds one volumetric shaft (2 crossed quads) from top (ceiling gap) down to bottom (floor hit) */
+function addLightShaft(group, mat, top, bottom, width) {
+  const dir = new THREE.Vector3().subVectors(top, bottom);
+  const len = dir.length();
+  const geo = new THREE.PlaneGeometry(width, len);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  const q2 = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2));
+  const mid = new THREE.Vector3().addVectors(top, bottom).multiplyScalar(0.5);
+  const out = [];
+  for (const qq of [q, q2]) {
+    const m = new THREE.Mesh(geo, mat);
+    m.quaternion.copy(qq); m.position.copy(mid); m.renderOrder = 2; m.frustumCulled = false;
+    group.add(m); out.push(m);
+  }
+  return out;
+}
+
+/* ====================================================================== */
 /*  ZONE 0 · LEVEL 0 — THE LOBBY (Kane Pixels style yellow maze)          */
 /* ====================================================================== */
 function buildLobby(tex, opts = {}) {
@@ -256,6 +349,7 @@ function buildLobby(tex, opts = {}) {
   const COLL = [];
   const COLS = 9, ROWS = 9, CELL = 4.4, HALF = COLS * CELL / 2, H = 3.0;
   const rng = mulberry32(1337);
+  const lobbyStats = { decals: 0, props: 0, shafts: 0, puddles: 0, triggers: 0 };
 
   /* ---- deterministic DFS maze with braided loops ---- */
   const N = [], S = [], E = [], W = [];
@@ -357,6 +451,19 @@ function buildLobby(tex, opts = {}) {
     cornerCell: CELL, cornerOff: HALF, cornerSpan: 0.82, cornerStrength: 0.70, cornerFloorK: 1.0,
     freq: 0.30, macro: 1.0, tintA: [0.88, 0.92, 0.94], tintB: [1.07, 1.00, 0.90],
     damp: 1.0, dampFreq: 0.14, roughVar: 0.34,
+    /* v7 wetness — the two flooded corridor stretches (spawn corridor + exit corridor) soak dark and glossy;
+     * a standing-water puddle sheet with planar reflection sits just above this darkened floor */
+    custom: `
+      if (abs(mwN.y) > 0.5) {
+        float wA = (1.0 - smoothstep(2.02, 2.22, abs(mp.x))) * (1.0 - smoothstep(-0.55, -0.12, mp.z)) * smoothstep(-11.05, -10.70, mp.z);
+        float wB = (1.0 - smoothstep(2.02, 2.22, mp.x)) * smoothstep(-6.72, -6.52, mp.x) * smoothstep(-19.78, -19.55, mp.z) * (1.0 - smoothstep(-15.62, -15.42, mp.z));
+        float wet = clamp(max(wA, wB), 0.0, 1.0) * (0.72 + 0.28 * mwFbm(mp.xz * 2.1 + vec2(5.0, 9.0)));
+        diffuseColor.rgb *= mix(1.0, 0.50, wet);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.74, 0.86, 0.94), wet * 0.55);
+        /* gentle sheen only — the carpet fibres must not glitter like foil (the puddle sheet carries the gloss) */
+        roughnessFactor = mix(roughnessFactor, 0.52, wet);
+      }
+    `,
   });
   addMacroFX(ceilMat, {
     tag: 'lobby-ceil', origin: [0, 0], height: 0,
@@ -409,6 +516,7 @@ function buildLobby(tex, opts = {}) {
       const m = new THREE.Mesh(geo, wallMat);
       m.position.set((x1 + x2) / 2, H / 2, z);
       m.receiveShadow = true;
+      m.castShadow = full;   /* v7 — walls cast the cool moon-directional shadows across the corridor floor */
       group.add(m);
       hSegs.push({ x1, x2, z, len });
       COLL.push({ x1: x1 - 0.03, z1: z - WTH / 2, x2: x2 + 0.03, z2: z + WTH / 2 });
@@ -431,6 +539,7 @@ function buildLobby(tex, opts = {}) {
       const m = new THREE.Mesh(geo, wallMat);
       m.position.set(x, H / 2, (z1 + z2) / 2);
       m.receiveShadow = true;
+      m.castShadow = full;
       group.add(m);
       vSegs.push({ z1, z2, x, len });
       COLL.push({ x1: x - WTH / 2, z1: z1 - 0.03, x2: x + WTH / 2, z2: z2 + 0.03 });
@@ -491,8 +600,22 @@ function buildLobby(tex, opts = {}) {
   const panelMat = new THREE.MeshBasicMaterial({ map: tex.lensDiffuser, color: 0xffffff, toneMapped: false });
   const panelMesh = new THREE.InstancedMesh(panelGeo, panelMat, COLS * ROWS);
   panelMesh.frustumCulled = false;
-  const ON_COL = hdr(0.96, 0.93, 0.875); // v6 — pale warm-white fluorescent core, restrained so the bezel/tile texture stays readable
-  const OFF_COL = hdr(0.10, 0.095, 0.07);
+  const ON_COL = hdr(0.94, 0.90, 0.82); // v7 low-key — dimmer warm-white fluorescent core (lit pools stand out against dark runs)
+  const OFF_COL = hdr(0.030, 0.034, 0.036); // dead troffer: dark glass with a faint cool sheen
+  /* v7 low-key lighting — ~45% of troffers are dead (deterministic). Key corridor cells are staged:
+   * spawn lit, cell(4,3) dark, cell(4,2) lit, exit corridor alternating, so walking from spawn reads as
+   * warm pool → moonlit dark → warm pool → green exit glow. */
+  const litMap = (c, r) => {
+    if (c === 4 && r === 4) return true;
+    if (c === 4 && r === 3) return false;
+    if (c === 4 && r === 2) return true;
+    if (c === 4 && r === 1) return false;
+    if (c === 4 && r === 0) return false;
+    if (c === 3 && r === 2) return true;
+    if (c === 3 && r === 1) return false;
+    if (c === 3 && r === 0) return true;
+    return ((r * 31 + c * 17 + ((r * c) % 7) * 5) % 11) < 5;
+  };
   const tmpM = new THREE.Matrix4();
   const panels = [];
   /* subtle light-spill plane under every troffer — v5: almost removed (target has a tight, non-blown halo) */
@@ -505,21 +628,27 @@ function buildLobby(tex, opts = {}) {
   lampGlowMesh.frustumCulled = false; lampGlowMesh.renderOrder = 1;
   lampGlowMesh.visible = full;
   {
-    let idx = 0;
+    let idx = 0, litCount = 0;
+    const glowOn = new THREE.Color(1, 1, 1), glowOff = new THREE.Color(0, 0, 0);
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
       const x = cellX(c), z = cellZ(r);
+      const lit = litMap(c, r);
+      if (lit) litCount++;
       tmpM.makeTranslation(x, H - frameDepth, z); frameMesh.setMatrixAt(idx, tmpM);
       tmpM.makeTranslation(x, H - 0.048, z); panelMesh.setMatrixAt(idx, tmpM);
-      panelMesh.setColorAt(idx, ON_COL);
+      panelMesh.setColorAt(idx, lit ? ON_COL : OFF_COL);
       tmpM.makeTranslation(x, H - 0.072, z); lampGlowMesh.setMatrixAt(idx, tmpM);
-      panels.push({ x, z, idx, offUntil: 0, seed: rng() * 100, k: 1 });
+      lampGlowMesh.setColorAt(idx, lit ? glowOn : glowOff);
+      panels.push({ x, z, c, r, idx, offUntil: 0, seed: rng() * 100, k: 1, lit });
       idx++;
     }
     frameMesh.instanceMatrix.needsUpdate = true;
     panelMesh.instanceMatrix.needsUpdate = true;
     panelMesh.instanceColor.needsUpdate = true;
     lampGlowMesh.instanceMatrix.needsUpdate = true;
+    lampGlowMesh.instanceColor.needsUpdate = true;
     group.add(frameMesh, panelMesh, lampGlowMesh);
+    lobbyStats.panelsTotal = COLS * ROWS; lobbyStats.panelsLit = litCount;
   }
 
   /* ---- wall fittings: outlet plates, light switches, return-air vents, surface conduit + clamps ---- */
@@ -590,9 +719,37 @@ function buildLobby(tex, opts = {}) {
     }
   }
 
-  /* ---- moody lighting: low ambient (deep but readable shadows) + pools of pale warm fluorescent light ---- */
-  const hemi = new THREE.HemisphereLight(0xbdb492, 0x3f3724, 0.24); group.add(hemi);
-  const amb = new THREE.AmbientLight(0x5a5138, 0.085); group.add(amb);
+  /* ---- v7 low-key lighting: dim cool ambient + a moon-directional key with 2048 shadow map + green exit glow.
+   * The dead/lit troffers create dark runs and warm pools; the cool directional light (walls cast shadows,
+   * ceiling does not — it reads as moonlight leaking past the ceiling grid) rakes across floors and right-hand
+   * walls so props throw long shadows up the wallpaper. ---- */
+  const hemi = new THREE.HemisphereLight(0x8ea2ae, 0x25211a, 0.155); group.add(hemi);
+  const amb = new THREE.AmbientLight(0x3d4750, 0.060); group.add(amb);
+  const sun = new THREE.DirectionalLight(0xa9d6e6, 1.55);
+  sun.position.set(-22, 14.5, -26); group.add(sun);
+  const sunT = new THREE.Object3D(); sunT.position.set(0, 0, -5); group.add(sunT); sun.target = sunT;
+  sun.castShadow = full;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.left = -24; sun.shadow.camera.right = 24;
+  sun.shadow.camera.top = 24; sun.shadow.camera.bottom = -24;
+  sun.shadow.camera.near = 2; sun.shadow.camera.far = 80;
+  sun.shadow.bias = -0.0007; sun.shadow.normalBias = 0.045;
+  sun.shadow.camera.updateProjectionMatrix();
+  /* cold green-cyan spill around the EXIT corridor (the reel's distant green glow) */
+  const exitLight = new THREE.PointLight(0x7dffc4, 4.6, 12.5, 2);
+  exitLight.position.set(-0.4, 2.15, -17.9); group.add(exitLight);
+  /* v7 moon shaft spot — a shadow-casting cool key aimed from the broken ceiling gap across the school chair onto
+   * the east wallpaper, so the chair's silhouette climbs the wall ("의자 그림자가 벽을 타요", reel ③).
+   * Full-quality path only (castShadow = full); skipped on the software renderer. */
+  const moonSpot = new THREE.SpotLight(0xb8dcf0, 18, 11, 0.62, 0.6, 1.6);
+  moonSpot.position.set(-0.55, 2.25, -3.62);
+  moonSpot.target.position.set(1.95, 0.55, -3.12);
+  group.add(moonSpot, moonSpot.target);
+  moonSpot.castShadow = full;
+  moonSpot.shadow.mapSize.set(1024, 1024);
+  moonSpot.shadow.camera.near = 0.4; moonSpot.shadow.camera.far = 12;
+  moonSpot.shadow.bias = -0.0007; moonSpot.shadow.normalBias = 0.03;
+  moonSpot.shadow.radius = 2.2;
 
   /* ---- exit door on the north wall of cell (4,0) ---- */
   const doorZ = -HALF + WTH / 2 + 0.075;
@@ -692,7 +849,382 @@ function buildLobby(tex, opts = {}) {
       if (side === 'E' && E[r][c]) { dd.position.set(cellX(c) + CELL / 2 - WTH / 2 - 0.05, 0, cellZ(r)); dd.rotation.y = -Math.PI / 2; placed = true; break; }
       if (side === 'N' && N[r][c]) { dd.position.set(cellX(c), 0, cellZ(r) - CELL / 2 + WTH / 2 + 0.05); placed = true; break; }
     }
-    if (placed) group.add(dd);
+    if (placed) { if (full) dd.traverse((o) => { if (o.isMesh) o.receiveShadow = true; }); group.add(dd); }
+  }
+
+  /* ====================================================================== */
+  /*  v7 — REEL 10-TECH LAYER (decals · props · moon shafts · wet floor · trigger doors)   */
+  /* ====================================================================== */
+
+  /* ---- ① DECALS: cracks · peeled paint · water stains on wall faces, scattered paper scraps ·
+   * fallen ceiling-tile shards · dust patches on the floor (polygonOffset, feathered RGBA) ---- */
+  {
+    const drng = mulberry32(8711);
+    const crackM = [], peelM = [], stainM = [];
+    const putWallDecals = (seg, isH, side) => {
+      const len = seg.len;
+      const fx = isH ? null : seg.x + side * (WTH / 2 + 0.006);
+      const fz = isH ? seg.z + side * (WTH / 2 + 0.006) : null;
+      const ry = isH ? (side > 0 ? 0 : Math.PI) : (side > 0 ? Math.PI / 2 : -Math.PI / 2);
+      let s = 0.55 + drng() * 0.9;
+      while (s < len - 0.5) {
+        const px = isH ? seg.x1 + s : fx, pz = isH ? fz : seg.z1 + s;
+        const roll = drng();
+        if (roll < 0.34) {
+          /* plaster crack, upper wall */
+          const w = 0.62 + drng() * 0.62, h = w * (0.85 + drng() * 0.4);
+          crackM.push(composeM(px, 1.42 + drng() * 0.85, pz, 0, ry, 0, w, h, 1));
+        } else if (roll < 0.56) {
+          /* peeled wall-paper paint patch (small, irregular) — kept un-mirrored (positive scale) so the
+           * DoubleSide normal is never flipped into the wall */
+          const w = 0.42 + drng() * 0.40, h = w * (0.80 + drng() * 0.5);
+          peelM.push(composeM(px, 1.05 + drng() * 1.15, pz, 0, ry, 0, w, h, 1));
+        } else if (roll < 0.80) {
+          /* damp / water stain running down from the crown moulding */
+          const w = 0.44 + drng() * 0.46, h = 0.95 + drng() * 0.8;
+          stainM.push(composeM(px, 2.98 - h / 2 - 0.06, pz, 0, ry, 0, w, h, 1));
+        }
+        s += 1.35 + drng() * 1.9;
+      }
+    };
+    for (const seg of hSegs) for (const side of [-1, 1]) putWallDecals(seg, true, side);
+    for (const seg of vSegs) for (const side of [-1, 1]) putWallDecals(seg, false, side);
+    /* keep the exit-door wall clean around the frame */
+    const nearExit = (m) => { const e = m.elements; return Math.abs(e[12]) < 1.35 && e[14] < -18.6 && e[14] > -20.2; };
+    const crackC = crackM.filter((m) => !nearExit(m));
+    const peelC = peelM.filter((m) => !nearExit(m));
+    const stainC = stainM.filter((m) => !nearExit(m));
+    const decalGeo = new THREE.PlaneGeometry(1, 1);
+    /* palette matches the over-unity mustard wallpaper tint (wallMat.color ~1.34) so decals sit in the same exposure */
+    addInstanced(group, decalGeo, makeDecalMat(tex.crack, { opacity: 0.92, color: new THREE.Color().setRGB(1.20, 1.15, 0.96) }), crackC, { receive: true }).renderOrder = 1;
+    addInstanced(group, decalGeo, makeDecalMat(tex.peel, { opacity: 0.80, color: new THREE.Color().setRGB(1.42, 1.30, 0.92) }), peelC, { receive: true }).renderOrder = 1;
+    addInstanced(group, decalGeo, makeDecalMat(tex.waterStain, { opacity: 0.85 }), stainC, { receive: true }).renderOrder = 1;
+    lobbyStats.decals += crackC.length + peelC.length + stainC.length;
+
+    /* floor debris scattered down the corridors (never blocking, slightly rotated) */
+    const paperM = [], shardM = [], dustM = [];
+    const floorSpots = [
+      [0.65, -1.15], [-0.95, -2.65], [0.35, -3.35], [-0.7, -4.9], [1.05, -5.7], [-0.25, -6.3],
+      [0.85, -7.55], [-0.95, -8.15], [0.2, -9.35], [-0.55, -10.25], [-4.95, -11.9], [-3.55, -12.6],
+      [-4.85, -13.6], [-3.85, -14.5], [-5.3, -15.5], [-3.45, -16.4], [-4.5, -17.15], [-5.55, -18.15],
+      [-1.35, -16.3], [0.95, -17.1], [0.45, -18.7], [1.15, -3.85], [-1.45, -5.45], [0.55, -19.1],
+      [5.15, 0.6], [6.35, -0.85], [7.55, 0.35], [5.9, 2.1], [3.45, -0.4], [-6.9, -2.2], [-8.2, -5.1],
+      [-9.35, -9.4], [-6.4, -12.0], [-13.4, 0.4], [-17.2, 5.5], [-8.8, -17.4], [-11.5, -13.2], [8.4, -13.5],
+    ];
+    for (const [fx, fz] of floorSpots) {
+      if (drng() < 0.70) {
+        const w = 0.22 + drng() * 0.13;
+        paperM.push(floorDecalM(fx, 0.012 + drng() * 0.006, fz, drng() * TAU, w, w * (1.15 + drng() * 0.35)));
+      }
+      if (drng() < 0.34) {
+        const w = 0.30 + drng() * 0.22;
+        shardM.push(floorDecalM(fx + (drng() - 0.5) * 1.3, 0.010 + drng() * 0.005, fz + (drng() - 0.5) * 1.1, drng() * TAU, w, w * (0.8 + drng() * 0.3)));
+      }
+      if (drng() < 0.55) {
+        const w = 1.3 + drng() * 1.6;
+        dustM.push(floorDecalM(fx + (drng() - 0.5) * 1.5, 0.005, fz + (drng() - 0.5) * 1.2, drng() * TAU, w, w * (0.7 + drng() * 0.4)));
+      }
+    }
+    /* a few extra papers along the hero corridor in the camera's near field (kept small & dim) */
+    for (const [fx, fz, w] of [[0.95, -2.35, 0.25], [-0.55, -3.9, 0.22], [0.05, -5.35, 0.28], [-1.15, -7.0, 0.24], [0.85, -9.05, 0.23]]) {
+      paperM.push(floorDecalM(fx, 0.013, fz, fx * 2.1 + fz, w, w * 1.28));
+    }
+    addInstanced(group, decalGeo, makeDecalMat(tex.paperDebris, { opacity: 0.92, roughness: 0.95, color: 0xc9bfa0 }), paperM, { receive: true }).renderOrder = 2;
+    addInstanced(group, decalGeo, makeDecalMat(tex.tileShard, { opacity: 0.94, roughness: 0.95, color: 0xc4bca4 }), shardM, { receive: true }).renderOrder = 2;
+    addInstanced(group, decalGeo, makeDecalMat(tex.dust, { opacity: 0.80, color: 0xb0a890, roughness: 1.0 }), dustM, { receive: true }).renderOrder = 1;
+    lobbyStats.decals += paperM.length + shardM.length + dustM.length;
+  }
+
+  /* ---- ③ SHADOW PROPS: old school chairs, a folding chair and soggy cardboard boxes tucked against walls;
+   * they cast long shadows up the wallpaper in the cool directional key light ---- */
+  const propColliders = [];
+  {
+    const woodSeatMat = new THREE.MeshStandardMaterial({ color: 0xb8782c, roughness: 0.56, metalness: 0.0, envMapIntensity: 0.22 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x8b8f8c, roughness: 0.36, metalness: 0.72, envMapIntensity: 0.55 });
+    const makeSchoolChair = () => {
+      const c = new THREE.Group();
+      const seat = new THREE.Mesh(roundedBoxGeo(0.42, 0.035, 0.40, 0.012, 1), woodSeatMat); seat.position.set(0, 0.45, 0.0); c.add(seat);
+      const back = new THREE.Mesh(roundedBoxGeo(0.42, 0.34, 0.03, 0.010, 1), woodSeatMat); back.position.set(0, 0.80, -0.195); back.rotation.x = -0.08; c.add(back);
+      for (const [lx, lz] of [[-0.19, 0.17], [0.19, 0.17], [-0.19, -0.17], [0.19, -0.17]]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.45, 8), steelMat); leg.position.set(lx, 0.225, lz); c.add(leg);
+        const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.02, 8), steelMat); foot.position.set(lx, 0.01, lz); c.add(foot);
+      }
+      for (const lx of [-0.19, 0.19]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.40, 8), steelMat); post.position.set(lx, 0.65, -0.185); c.add(post); }
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.40, 8), steelMat); bar.rotation.z = Math.PI / 2; bar.position.set(0, 0.16, 0.17); c.add(bar);
+      c.traverse((o) => { if (o.isMesh) { o.castShadow = full; o.receiveShadow = true; } });
+      return c;
+    };
+    const makeFoldingChair = () => {
+      const c = new THREE.Group();
+      const pad = new THREE.Mesh(roundedBoxGeo(0.40, 0.045, 0.38, 0.012, 1), new THREE.MeshStandardMaterial({ color: 0x6c4a2a, roughness: 0.62, envMapIntensity: 0.2 })); pad.position.set(0, 0.46, 0); c.add(pad);
+      const backPad = new THREE.Mesh(roundedBoxGeo(0.40, 0.26, 0.035, 0.012, 1), new THREE.MeshStandardMaterial({ color: 0x6c4a2a, roughness: 0.62, envMapIntensity: 0.2 })); backPad.position.set(0, 0.82, -0.19); backPad.rotation.x = -0.12; c.add(backPad);
+      for (const sx of [-0.18, 0.18]) {
+        const a = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.62, 8), steelMat); a.position.set(sx, 0.43, 0.16); a.rotation.x = 0.26; c.add(a);
+        const b = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.64, 8), steelMat); b.position.set(sx, 0.44, -0.15); b.rotation.x = -0.24; c.add(b);
+        const p = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.80, 8), steelMat); p.position.set(sx, 0.72, -0.19); c.add(p);
+      }
+      c.traverse((o) => { if (o.isMesh) { o.castShadow = full; o.receiveShadow = true; } });
+      return c;
+    };
+    const makeBoxStack = () => {
+      const c = new THREE.Group();
+      const cardMat = new THREE.MeshStandardMaterial({ map: tex.cardboard, roughness: 0.88, envMapIntensity: 0.10, color: 0xb9ac93 });
+      const b1 = new THREE.Mesh(roundedBoxGeo(0.66, 0.46, 0.50, 0.02, 2), cardMat); b1.position.set(0, 0.23, 0); b1.rotation.y = 0.12; c.add(b1);
+      const b2 = new THREE.Mesh(roundedBoxGeo(0.54, 0.38, 0.42, 0.02, 2), cardMat); b2.position.set(0.05, 0.65, -0.03); b2.rotation.y = -0.22; c.add(b2);
+      const b3 = new THREE.Mesh(roundedBoxGeo(0.40, 0.26, 0.34, 0.016, 1), cardMat); b3.position.set(-0.38, 0.13, 0.30); b3.rotation.y = 0.5; c.add(b3);
+      c.traverse((o) => { if (o.isMesh) { o.castShadow = full; o.receiveShadow = true; } });
+      return c;
+    };
+    const propSpecs = [
+      { make: makeSchoolChair, x: 1.93, z: -3.12, ry: -Math.PI / 2 + 0.16, col: [1.60, 2.08, -3.50, -2.76] },
+      { make: makeSchoolChair, x: -6.02, z: -9.2, ry: Math.PI / 2 - 0.14, col: [-6.34, -5.72, -9.58, -8.84] },
+      { make: makeFoldingChair, x: -6.0, z: -17.25, ry: Math.PI / 2 + 0.22, col: [-6.33, -5.68, -17.62, -16.9] },
+      { make: makeBoxStack, x: 1.66, z: -18.95, ry: 0, col: [1.22, 2.08, -19.45, -18.4] },
+    ];
+    for (const sp of propSpecs) {
+      const m = sp.make(); m.position.set(sp.x, 0, sp.z); m.rotation.y = sp.ry; group.add(m);
+      propColliders.push({ x1: sp.col[0], x2: sp.col[1], z1: sp.col[2], z2: sp.col[3] });
+    }
+    lobbyStats.props = propSpecs.length;
+  }
+  /* keep the props solid for the player (small foot-prints hugging the walls) */
+  for (const c of propColliders) COLL.push(c);
+
+  /* ---- ②④ LOW-KEY + VOLUMETRIC FOG: broken ceiling tiles leak cool moon shafts into the dark runs;
+   * each shaft = 2 crossed depth-faded additive quads + dark ceiling gap + opening glow + floor light pool ---- */
+  const shaftMats = [];
+  {
+    const shaftDefs = [
+      { top: [0.78, 2.98, -4.95], bot: [0.05, 0.03, -3.85], w: 0.95, color: [0.42, 0.66, 0.78], op: 0.62 },
+      { top: [-0.86, 2.98, -8.55], bot: [-0.25, 0.03, -7.65], w: 0.90, color: [0.40, 0.64, 0.76], op: 0.56 },
+      { top: [-4.95, 2.98, -8.55], bot: [-4.35, 0.03, -7.75], w: 0.88, color: [0.40, 0.64, 0.76], op: 0.52 },
+      { top: [-0.60, 2.98, -16.35], bot: [0.05, 0.03, -15.60], w: 0.90, color: [0.36, 0.78, 0.56], op: 0.56 },
+      { top: [-5.00, 2.98, -17.90], bot: [-4.45, 0.03, -17.05], w: 0.90, color: [0.36, 0.78, 0.56], op: 0.50 },
+    ];
+    const gapMat = new THREE.MeshBasicMaterial({ color: 0x04070a });
+    const patchGeo = new THREE.PlaneGeometry(1, 1); patchGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < shaftDefs.length; i++) {
+      const d = shaftDefs[i];
+      const top = new THREE.Vector3(...d.top), bot = new THREE.Vector3(...d.bot);
+      const mat = makeShaftMat(d.color, d.op, 0.056, 1.3 + i * 2.1);
+      addLightShaft(group, mat, top, bot, d.w);
+      shaftMats.push(mat);
+      const gap = new THREE.Mesh(new THREE.PlaneGeometry(d.w * 0.86, d.w * 0.86), gapMat);
+      gap.rotation.x = Math.PI / 2; gap.position.set(d.top[0], 2.985, d.top[2]); group.add(gap);
+      const gs = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex.glow, color: new THREE.Color().setRGB(d.color[0] * 1.35, d.color[1] * 1.35, d.color[2] * 1.35), transparent: true, opacity: 0.34, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false }));
+      gs.scale.set(d.w * 1.9, d.w * 1.9, 1); gs.position.set(d.top[0], 2.9, d.top[2]); gs.renderOrder = 4; group.add(gs);
+      const patch = new THREE.Mesh(patchGeo, new THREE.MeshBasicMaterial({ map: tex.glow, color: new THREE.Color().setRGB(d.color[0], d.color[1], d.color[2]), transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false }));
+      patch.scale.set(d.w * 2.7, 1, d.w * 2.7); patch.position.set(d.bot[0], 0.042, d.bot[2]); patch.renderOrder = 4; group.add(patch);
+    }
+    lobbyStats.shafts = shaftDefs.length;
+  }
+
+  /* ---- ④ low-lying corridor mist + dust motes drifting through the beams ---- */
+  const lobbyMists = [];
+  {
+    const specsM = [[0.0, -1.2, 4.8, 1.35], [0.15, -4.3, 4.6, 1.6], [-0.1, -8.3, 4.4, 1.6], [-4.5, -12.4, 4.4, 1.5], [-4.6, -17.3, 4.8, 1.6], [0.0, -17.1, 4.6, 1.5], [6.2, 0.5, 4.6, 1.4], [-6.2, -2.0, 4.4, 1.4]];
+    const rngM = mulberry32(1919);
+    for (let i = 0; i < specsM.length; i++) {
+      const [mx, mz, sx, sy] = specsM[i];
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex.mist, color: hdr(0.55, 0.74, 0.82), transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false }));
+      sp.scale.set(sx, sy, 1); sp.position.set(mx, 0.44, mz); sp.renderOrder = 3; group.add(sp);
+      lobbyMists.push({ sp, bx: mx, bz: mz, ph: rngM() * 6.28, base: 0.055 + rngM() * 0.045 });
+    }
+  }
+  const lobbyMotes = { n: 90, arr: [] };
+  {
+    const rngP = mulberry32(7374);
+    const pos = new Float32Array(lobbyMotes.n * 3);    for (let i = 0; i < lobbyMotes.n; i++) {
+      pos[i * 3] = (rngP() - 0.5) * 4.0; pos[i * 3 + 1] = 0.2 + rngP() * 2.7; pos[i * 3 + 2] = -11 + rngP() * 11.5;
+      lobbyMotes.arr.push({ vx: (rngP() - 0.5) * 0.035, vy: 0.008 + rngP() * 0.03, vz: (rngP() - 0.5) * 0.035, ph: rngP() * TAU });
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    lobbyMotes.geo = geo;
+    const mat = new THREE.PointsMaterial({ map: tex.glow, color: hdr(0.72, 0.95, 1.0), size: 0.022, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true, toneMapped: false, fog: false });
+    const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; pts.renderOrder = 5; pts.visible = full; group.add(pts);
+  }
+
+  /* ---- ⑤ WETNESS: standing-water sheets over the flooded corridor sections with a real-time planar
+   * mirror pass (engine.renderReflection) — lights, doors and the Observer silhouette shimmer on the water ---- */
+  const PUDDLE_VERT = /* glsl */`
+uniform mat4 uReflectMatrix;
+varying vec2 vUv;
+varying vec3 vWorld;
+varying vec4 vReflUv;
+void main() {
+  vUv = uv;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorld = wp.xyz;
+  vReflUv = uReflectMatrix * wp;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+  const PUDDLE_FRAG = /* glsl */`
+precision highp float;
+uniform sampler2D tReflect;
+uniform float uHasReflect;
+uniform float uTime;
+uniform vec3 uTint;
+uniform vec3 uSkyTint;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+varying vec2 vUv;
+varying vec3 vWorld;
+varying vec4 vReflUv;
+float hash21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.56); return fract(p.x * p.y); }
+float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y); }
+float fbm3(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 3; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(7.1, 3.3); a *= 0.5; } return s; }
+void main() {
+  vec2 p = vWorld.xz;
+  /* organic puddle mask: big blobs + fine break-up at the edges (cheap 3-octave fbm: mobile/software friendly) */
+  float m = fbm3(p * 0.72 + vec2(3.2, 7.1)) * 0.76 + vnoise(p * 2.6 + vec2(11.0, -4.0)) * 0.24;
+  float mask = smoothstep(0.315, 0.465, m);
+  /* fade at the sheet borders so the wet floor never shows a straight rectangle edge */
+  float bx = smoothstep(0.0, 0.045, vUv.x) * smoothstep(1.0, 0.955, vUv.x);
+  float bz = smoothstep(0.0, 0.035, vUv.y) * smoothstep(1.0, 0.965, vUv.y);
+  mask *= bx * bz;
+  vec3 V = normalize(cameraPosition - vWorld);
+  float fres = 0.04 + 0.96 * pow(1.0 - clamp(V.y, 0.0, 1.0), 4.0);
+  /* slow ripple slopes on the shallow water */
+  float rx = (sin(p.x * 4.1 + uTime * 0.9) + sin(p.y * 5.3 - uTime * 0.7 + p.x * 1.7) * 0.8) * 0.5;
+  float rz = (cos(p.y * 4.7 + uTime * 0.8) + cos(p.x * 5.9 - uTime * 0.6 + p.y * 1.3) * 0.8) * 0.5;
+  vec3 refl;
+  float hasR = step(0.5, uHasReflect);
+  if (uHasReflect > 0.5) {
+    vec2 ruv = vReflUv.xy / max(vReflUv.w, 1e-4);
+    ruv += vec2(rx, rz) * 0.0055;
+    refl = texture2D(tReflect, clamp(ruv, vec2(0.002), vec2(0.998))).rgb;
+  } else {
+    /* fallback (software/low-power path): just a faint dark-glossy sheen, never a bright sheet */
+    refl = uSkyTint * 0.42;
+  }
+  vec3 col = mix(uTint, refl, hasR * clamp(0.30 + fres * 0.66, 0.0, 0.92));
+  col += uSkyTint * 0.06 * (0.25 + fres) * hasR;
+  float alpha = mask * mix(0.30 + 0.22 * fres, 0.34 + 0.56 * fres, hasR);
+  float d = length(vWorld - cameraPosition);
+  float fogF = 1.0 - exp(-uFogDensity * uFogDensity * d * d);
+  col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0) * 0.45);
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+  let reflection = null;
+  let puddleUniforms = null;
+  {
+    puddleUniforms = {
+      uTime: { value: 0 }, tReflect: { value: null }, uHasReflect: { value: 0 },
+      uReflectMatrix: { value: new THREE.Matrix4() },
+      uTint: { value: new THREE.Color(0x0a0e0f) },
+      uSkyTint: { value: new THREE.Color().setRGB(0.16, 0.22, 0.24) },
+      uFogColor: { value: new THREE.Color(0x564f39) },
+      uFogDensity: { value: 0.056 },
+    };
+    const wetMeshes = [];
+    const mkPuddle = (x1, x2, z1, z2) => {
+      const geo = new THREE.PlaneGeometry(x2 - x1, z2 - z1);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: puddleUniforms, vertexShader: PUDDLE_VERT, fragmentShader: PUDDLE_FRAG,
+        transparent: true, depthWrite: false, side: THREE.FrontSide,
+      });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set((x1 + x2) / 2, 0.024, (z1 + z2) / 2);
+      m.renderOrder = 3;
+      group.add(m); wetMeshes.push(m);
+      return m;
+    };
+    mkPuddle(-2.16, 2.16, -10.94, -0.15);
+    mkPuddle(-6.48, 2.16, -19.72, -15.48);
+    if (opts.reflect) {
+      const rt = new THREE.WebGLRenderTarget(640, 360, {
+        minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat,
+        type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: false, generateMipmaps: false,
+      });
+      puddleUniforms.tReflect.value = rt.texture;
+      puddleUniforms.uHasReflect.value = 1.0;
+      reflection = {
+        rt, mesh: wetMeshes[0], hide: wetMeshes, planeY: 0.024,
+        textureMatrix: puddleUniforms.uReflectMatrix.value,
+        virtualCamera: new THREE.PerspectiveCamera(), origin,
+      };
+    }
+    lobbyStats.puddles = wetMeshes.length;
+  }
+
+  /* ---- ⑦ TRIGGER VOLUMES: four invisible proximity volumes along the spawn→exit route; walking into one
+   * swings the neighbouring side-room door open with a creak while cold light, beam and mist pour out ---- */
+  const triggers = [];
+  let doorLight = null;
+  {
+    const WDOOR = 0.94, HDOOR = 2.04;
+    const woodFrame = new THREE.MeshStandardMaterial({ color: 0x5d3f22, roughness: 0.58, metalness: 0.0, envMapIntensity: 0.25 });
+    const woodDoorMat = new THREE.MeshStandardMaterial({
+      map: tex.door.map, normalMap: tex.door.normal, normalScale: new THREE.Vector2(0.9, 0.9),
+      color: 0x9a6b3d, roughness: 0.60, metalness: 0.0, envMapIntensity: 0.22,
+    });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xc79a45, roughness: 0.3, metalness: 0.85, envMapIntensity: 0.7 });
+    const portalMat = new THREE.MeshBasicMaterial({ map: tex.doorwayGlow, color: hdr(0.62, 0.86, 0.98), toneMapped: false });
+    const addDoor = (label, wallX, wallZ, rotY, trigX, trigZ, trigR, targetAngle) => {
+      const g = new THREE.Group();
+      g.position.set(wallX, 0, wallZ); g.rotation.y = rotY;
+      const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.075, HDOOR + 0.08, 0.09), woodFrame); jambL.position.set(-(WDOOR / 2 + 0.0375), (HDOOR + 0.08) / 2, 0.02);
+      const jambR = jambL.clone(); jambR.position.x = WDOOR / 2 + 0.0375;
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(WDOOR + 0.20, 0.085, 0.10), woodFrame); lintel.position.set(0, HDOOR + 0.042, 0.025);
+      const casL = new THREE.Mesh(new THREE.BoxGeometry(0.055, HDOOR + 0.22, 0.12), woodFrame); casL.position.set(-(WDOOR / 2 + 0.145), (HDOOR + 0.22) / 2, 0.035);
+      const casR = casL.clone(); casR.position.x = WDOOR / 2 + 0.145;
+      const casT = new THREE.Mesh(new THREE.BoxGeometry(WDOOR + 0.36, 0.06, 0.12), woodFrame); casT.position.set(0, HDOOR + 0.165, 0.035);
+      g.add(jambL, jambR, lintel, casL, casR, casT);
+      /* cold lit room behind the door (revealed as the panel swings) */
+      const portal = new THREE.Mesh(new THREE.PlaneGeometry(WDOOR + 0.02, HDOOR + 0.02), portalMat);
+      portal.position.set(0, HDOOR / 2, 0.008); g.add(portal);
+      /* hinged panel: pivot on the left hinge edge, swings out into the corridor (negative Y) */
+      const pivot = new THREE.Group(); pivot.position.set(-WDOOR / 2, 0, 0.045);
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(WDOOR, HDOOR, 0.052), woodDoorMat);
+      panel.position.set(WDOOR / 2, HDOOR / 2, 0.03); panel.castShadow = full; panel.receiveShadow = true; pivot.add(panel);
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.17, 0.008), brass); plate.position.set(WDOOR - 0.12, 1.0, 0.058); pivot.add(plate);
+      const lever = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.022, 0.03), brass); lever.position.set(WDOOR - 0.165, 1.01, 0.075); pivot.add(lever);
+      const slot = new THREE.Mesh(new THREE.PlaneGeometry(0.30, 0.42), new THREE.MeshBasicMaterial({ color: 0x0b1116 }));
+      slot.position.set(WDOOR / 2, 1.52, 0.058); pivot.add(slot);
+      g.add(pivot);
+      /* room-number plate above the door */
+      const rpTex = tex.roomPlate[label] || tex.roomPlate['3-2'];
+      const plateMat = new THREE.MeshStandardMaterial({ map: rpTex, roughness: 0.55, metalness: 0.1, emissive: 0xffffff, emissiveMap: rpTex, emissiveIntensity: 0.07 });
+      const num = new THREE.Mesh(new THREE.PlaneGeometry(0.40, 0.20), plateMat); num.position.set(0.05, HDOOR + 0.34, 0.02); g.add(num);
+      /* light, halo, floor spill, door beam and mist (all scale with how far the door has swung).
+       * One shared point light is repositioned to the most recently opened door to keep the light count low. */
+      const lx = wallX + Math.sin(rotY) * 1.05, lz = wallZ + Math.cos(rotY) * 1.05;
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex.glow, color: hdr(0.72, 1.05, 1.18), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+      glow.scale.set(2.2, 2.8, 1); glow.position.set(0, 1.25, 0.3); glow.renderOrder = 4; g.add(glow);
+      const spillMat = new THREE.MeshBasicMaterial({ map: tex.glow, color: hdr(0.62, 0.95, 1.05), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false });
+      const spill = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 2.6), spillMat);
+      spill.rotation.x = -Math.PI / 2; spill.position.set(0, 0.034, 1.05); spill.renderOrder = 4; g.add(spill);
+      const shaftMat = makeShaftMat([0.62, 0.92, 1.0], 0.0, 0.056, 3.7);
+      addLightShaft(g, shaftMat, new THREE.Vector3(0, HDOOR * 0.98, 0.25), new THREE.Vector3(0.1, 0.02, 1.7), WDOOR * 1.05);
+      const mist = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex.mist, color: hdr(0.72, 0.95, 1.02), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+      mist.scale.set(2.1, 1.5, 1); mist.position.set(0, 0.55, 0.95); mist.renderOrder = 4; g.add(mist);
+      group.add(g);
+      triggers.push({
+        id: `door-${label}`, x: trigX, z: trigZ, r: trigR, triggered: false, lx, lz,
+        angle: 0, targetAngle, pivot, glow, spillMat, shaftMat, mist,
+        seed: triggers.length * 1.7,
+      });
+    };
+    /* wall-face positions: corridor-side face of the wall box (±0.12) + 12 mm proud */
+    addDoor('3-1', -2.2 + WTH / 2 + 0.012, -4.25, Math.PI / 2, 0.05, -4.0, 1.95, -1.16);
+    addDoor('3-2', 2.2 - WTH / 2 - 0.012, -8.75, -Math.PI / 2, 0.10, -8.4, 1.85, -1.22);
+    addDoor('3-3', -2.2 - WTH / 2 - 0.012, -13.15, -Math.PI / 2, -4.35, -13.0, 1.90, -1.18);
+    addDoor('3-4', -6.6 + WTH / 2 + 0.012, -17.55, Math.PI / 2, -4.45, -17.3, 1.90, -1.20);
+    doorLight = new THREE.PointLight(0x9fe3ff, 0, 9.5, 2); doorLight.position.set(0, 1.55, 0); group.add(doorLight);
+    lobbyStats.triggers = triggers.length;
+  }
+  function resetTriggers() {
+    for (const tr of triggers) {
+      tr.triggered = false; tr.angle = 0; tr.pivot.rotation.y = 0;
+      tr.glow.material.opacity = 0; tr.spillMat.opacity = 0;
+      tr.shaftMat.uniforms.uOpacity.value = 0; tr.mist.material.opacity = 0; tr.eased = 0;
+    }
+    if (doorLight) doorLight.intensity = 0;
   }
 
   /* ---- observer spots (dead ends + deep cells) ---- */
@@ -705,12 +1237,12 @@ function buildLobby(tex, opts = {}) {
   /* ---- update ---- */
   let nextEvent = 3.2, lightAcc = 0;
   function update(dt, t, ctx) {
-    // light-pool assignment (6 nearest ceiling troffers)
+    // light-pool assignment (6 nearest LIT ceiling troffers — dead troffers stay dark)
     lightAcc += dt;
     if (lightAcc > 0.15) {
       lightAcc = 0;
       const px = ctx.px, pz = ctx.pz;
-      const sorted = panels.slice().sort((a, b) => {
+      const sorted = panels.filter((p) => p.lit && p.k > 0).sort((a, b) => {
         const da = (a.x - px) * (a.x - px) + (a.z - pz) * (a.z - pz);
         const db = (b.x - px) * (b.x - px) + (b.z - pz) * (b.z - pz);
         return da - db;
@@ -720,21 +1252,22 @@ function buildLobby(tex, opts = {}) {
         if (!p) { L.visible = false; continue; }
         L.visible = true;
         L.position.set(p.x, 1.95, p.z);
-        L.intensity = 6.0 * p.k;
+        L.intensity = 7.4 * p.k;
       }
     }
-    // random fluorescent flicker event
+    // random fluorescent flicker event (lit panels only)
     if (t > nextEvent) {
       nextEvent = t + 1.1 + Math.random() * 2.6;
       let best = null, bd = 1e9;
       for (const p of panels) {
+        if (!p.lit) continue;
         const d = (p.x - ctx.px) ** 2 + (p.z - ctx.pz) ** 2;
         if (d < 28 * 28 && Math.random() < 0.35 && d < bd) { bd = d; best = p; }
       }
       if (best) { best.offUntil = t + 0.25 + Math.random() * 1.15; ctx.audio?.flickerBuzz?.(); }
     }
     for (const p of panels) {
-      const k = t < p.offUntil ? ((Math.floor(t * 26 + p.seed) % 3) === 0 ? 1 : 0) : 1;
+      const k = !p.lit ? 0 : (t < p.offUntil ? ((Math.floor(t * 26 + p.seed) % 3) === 0 ? 1 : 0) : 1);
       if (k !== p.k) {
         p.k = k;
         panelMesh.setColorAt(p.idx, k ? ON_COL : OFF_COL);
@@ -743,6 +1276,72 @@ function buildLobby(tex, opts = {}) {
     }
     // TV static
     if (tv) { tv.acc += dt; if (tv.acc > 0.11) { tv.acc = 0; tv.static.update(); } }
+
+    /* v7 trigger volumes — walking through one creaks its side-room door open + pours cold light/mist out */
+    if (ctx.mode === 'play') {
+      for (const tr of triggers) {
+        if (tr.triggered) continue;
+        const dx = ctx.px - tr.x, dz = ctx.pz - tr.z;
+        if (dx * dx + dz * dz < tr.r * tr.r) {
+          tr.triggered = true;
+          const d = Math.hypot(dx, dz);
+          ctx.audio?.sideDoorCreak?.(Math.max(0.45, 1.1 - d * 0.12));
+        }
+      }
+    }
+    let newest = null;
+    for (const tr of triggers) {
+      const target = tr.triggered ? tr.targetAngle : 0;
+      tr.angle += (target - tr.angle) * Math.min(1, dt * 2.5);
+      if (Math.abs(target - tr.angle) < 0.002) tr.angle = target;
+      tr.pivot.rotation.y = tr.angle;
+      const open = Math.min(1, Math.abs(tr.angle) / Math.abs(tr.targetAngle || 1));
+      const eased = open * open * (3 - 2 * open);
+      tr.eased = eased;
+      if (eased > 0.001) newest = tr;
+      tr.glow.material.opacity = 0.22 * eased * (0.90 + 0.10 * Math.sin(t * 2.3 + tr.seed));
+      tr.spillMat.opacity = 0.28 * eased * (0.88 + 0.12 * Math.sin(t * 1.7 + tr.seed));
+      tr.shaftMat.uniforms.uOpacity.value = 0.32 * eased;
+      tr.shaftMat.uniforms.uTime.value = t;
+      tr.mist.material.opacity = 0.40 * eased * (0.80 + 0.20 * Math.sin(t * 0.9 + tr.seed));
+      tr.mist.position.z = 0.95 + 0.35 * eased + Math.sin(t * 0.35 + tr.seed) * 0.12;
+      tr.mist.position.x = Math.sin(t * 0.27 + tr.seed * 2.0) * 0.22;
+    }
+    if (doorLight) {
+      if (newest) {
+        doorLight.position.set(newest.lx, 1.55, newest.lz);
+        doorLight.intensity = 2.3 * newest.eased;
+      } else doorLight.intensity = 0;
+    }
+
+    /* volumetric shafts breathe slowly */
+    for (let i = 0; i < shaftMats.length; i++) {
+      shaftMats[i].uniforms.uTime.value = t;
+      shaftMats[i].uniforms.uOpacity.value = 0.50 * (0.88 + 0.12 * Math.sin(t * 0.45 + i * 1.7));
+    }
+    /* wet floor puddle sheet time */
+    if (puddleUniforms) puddleUniforms.uTime.value = t;
+    /* low mist drift */
+    for (const m of lobbyMists) {
+      m.sp.position.x = m.bx + Math.sin(t * 0.11 + m.ph) * 0.7;
+      m.sp.position.z = m.bz + Math.cos(t * 0.08 + m.ph) * 0.5;
+      m.sp.material.opacity = m.base * (0.75 + 0.25 * Math.sin(t * 0.31 + m.ph));
+    }
+    /* dust motes in the beams */
+    if (full && lobbyMotes.geo) {
+      const pa = lobbyMotes.geo.attributes.position;
+      for (let i = 0; i < lobbyMotes.n; i++) {
+        const mm = lobbyMotes.arr[i];
+        let x = pa.getX(i) + (mm.vx + Math.sin(t * 0.4 + mm.ph) * 0.02) * dt;
+        let y = pa.getY(i) + mm.vy * dt;
+        let z = pa.getZ(i) + (mm.vz + Math.cos(t * 0.33 + mm.ph) * 0.02) * dt;
+        if (y > 2.92) y = 0.15;
+        if (x > 2.0) x = -2.0; else if (x < -2.0) x = 2.0;
+        if (z > 0.4) z = -10.9; else if (z < -10.9) z = 0.4;
+        pa.setXYZ(i, x, y, z);
+      }
+      pa.needsUpdate = true;
+    }
   }
 
   return {
@@ -750,16 +1349,19 @@ function buildLobby(tex, opts = {}) {
     origin, group, colliders: COLL, surface: 'carpet', eyeY: EYE,
     spawn: { x: cellX(START.c), z: cellZ(START.r), yaw: 0, pitch: 0 },
     fragments, door: { x: 0, z: -HALF + 0.95, r: 2.5, group: doorGroup, sign },
-    observerSpots, observerY: 0.02, envMap: null,
-    fog: { color: 0x5c5335, density: 0.056, viewDist: 34 },
-    bg: 0x2a2618, exposure: 1.08,
+    observerSpots, observerY: 0.02, envMap: null, sun, reflection,
+    triggers, resetTriggers, stats: lobbyStats,
+    fog: { color: 0x544d38, density: 0.056, viewDist: 34 },
+    bg: 0x2a2618, exposure: 1.12,
     grade: {
-      contrast: 1.02, sat: 0.95, gain: [1.04, 0.995, 0.80], lift: [0.045, 0.040, 0.022],
+      contrast: 1.08, sat: 0.92, gain: [1.03, 0.99, 0.86], lift: [0.043, 0.044, 0.041],
       shadowTint: [0.002, 0.004, 0.010], highTint: [0.008, 0.006, 0.003],
-      barrel: 0.020, ca: 0.22, grain: 0.030, vignette: 0.14, scan: 0.005,
-      bloom: 0.040, threshold: 1.65, knee: 0.25,
-      halation: 0.006, breath: 0.35, sCurve: 0.10,
-      toe: 0.0, hiDesat: 0.16, soft: 0.035, roll: 0.75,
+      /* v7 split toning — teal-green shadows × warm amber lights (the reel's film look) */
+      split: 0.62, splitS: [0.72, 1.02, 1.15], splitH: [1.13, 1.01, 0.77],
+      barrel: 0.020, ca: 0.22, grain: 0.034, vignette: 0.16, scan: 0.005,
+      bloom: 0.060, threshold: 1.55, knee: 0.28,
+      halation: 0.010, breath: 0.35, sCurve: 0.12,
+      toe: 0.0, hiDesat: 0.18, soft: 0.035, roll: 0.78,
     },
     update,
     debug: { picks, dist, N, S, E, W, HALF, CELL },
@@ -862,7 +1464,7 @@ void main(){
     float ce = 0.03;
     float rx = (rippleH(vWorld.xz + vec2(ce, 0.0), uTime) - rippleH(vWorld.xz - vec2(ce, 0.0), uTime)) / (2.0 * ce);
     float rz = (rippleH(vWorld.xz + vec2(0.0, ce), uTime) - rippleH(vWorld.xz - vec2(0.0, ce), uTime)) / (2.0 * ce);
-    ruv += n.xz * 0.20 + vec2(rx, rz) * 0.50;
+    ruv += n.xz * 0.14 + vec2(rx, rz) * 0.34;
     float inb = step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);
     vec3 refl = texture2D(tReflect, clamp(ruv, vec2(0.001), vec2(0.999))).rgb;
     reflCol = mix(skyCol, refl, inb);
@@ -883,7 +1485,7 @@ void main(){
   vec3 trans = exp(-uAbsorb * (0.40 + 0.65 * shade));
   vec3 body = base * clamp(trans * 1.35, 0.30, 1.0);
 
-  float reflMix = clamp(fres * 1.42 + 0.03, 0.0, 0.90);
+  float reflMix = clamp(fres * 1.58 + 0.045, 0.0, 0.92);
   vec3 col = mix(body, reflCol, reflMix);
   col += uSunCol * (spec + glint * (0.025 + 0.18 * fres));
   float alpha = mix(0.32, 0.96, reflMix) + glint * 0.05;
@@ -954,6 +1556,7 @@ function buildPool(tex, opts = {}) {
   const COLL = [];
   const H = 7.5, XW = 13, ZL = 24;
   const TU = 1.0; // photo tile texture covers 1.0 m (10 cm mosaic on walls, 5 cm on floor)
+  const poolStats = { decals: 0 };
 
   const shared = {
     uCausticTex: { value: tex.caustic },
@@ -1145,6 +1748,12 @@ function buildPool(tex, opts = {}) {
         diffuseColor.rgb *= mix(0.80, 1.0, top);
         float grime = mwFbm(mp.xz * 0.55 + vec2(5.0, 9.0));
         diffuseColor.rgb *= 1.0 - 0.16 * smoothstep(0.50, 0.80, grime);
+        /* v7 wetness — leftover films of water on the deck: darker, mirror-glossy patches catching the skylight */
+        float wetN = mwFbm(mp.xz * 0.95 + vec2(13.0, 5.0));
+        float wet = smoothstep(0.44, 0.68, wetN) * smoothstep(0.30, 0.48, mp.y);
+        diffuseColor.rgb *= mix(1.0, 0.78, wet);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.84, 0.96, 1.0), wet * 0.40);
+        roughnessFactor = mix(roughnessFactor, 0.16, wet * 0.88);
       `,
     });
     const bayC = [-21, -15, -9, -3, 3, 9, 15, 21];
@@ -1264,7 +1873,7 @@ function buildPool(tex, opts = {}) {
   const godrayMats = [];
   const lightPatchGeo = new THREE.PlaneGeometry(3.8, 6.8); lightPatchGeo.rotateX(-Math.PI / 2);
   const lightPatchMat = new THREE.MeshBasicMaterial({
-    map: tex.sunPatch, color: hdr(1.0, 0.98, 0.90), transparent: true, opacity: 0.055,
+    map: tex.sunPatch, color: hdr(1.0, 0.98, 0.90), transparent: true, opacity: 0.075,
     blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
   });
   {
@@ -1277,7 +1886,7 @@ function buildPool(tex, opts = {}) {
     const qC = qBase.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 4));
     for (const zc of skylights) {
       const mat = new THREE.MeshBasicMaterial({
-        map: tex.godray, color: hdr(1.0, 0.99, 0.94), transparent: true, opacity: 0.048,
+        map: tex.godray, color: hdr(1.0, 0.99, 0.94), transparent: true, opacity: 0.075,
         blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
       });
       godrayMats.push(mat);
@@ -1392,7 +2001,7 @@ function buildPool(tex, opts = {}) {
     const mpos = [[-2.7, -15], [-2.7, -5], [-2.7, 5], [-2.7, 15], [1.5, -10], [1.5, 10]];
     for (let i = 0; i < mpos.length; i++) {
       const m = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: tex.glow, color: hdr(0.70, 0.80, 0.79), transparent: true, opacity: 0.022,
+        map: tex.glow, color: hdr(0.70, 0.80, 0.79), transparent: true, opacity: 0.030,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
       m.scale.set(11, 2.8, 1);
@@ -1469,6 +2078,28 @@ function buildPool(tex, opts = {}) {
     put(XW - 0.012, -11.5, -Math.PI / 2); put(XW - 0.012, 11.5, -Math.PI / 2);
   }
 
+  /* ---- v7 decals — limescale & damp run stains bleeding down the tiled perimeter walls (reel ①) ---- */
+  {
+    const stainM = [];
+    const srng = mulberry32(6161);
+    const addWallStain = (x, z, ry, y, w, h) => stainM.push(composeM(x, y, z, 0, ry, 0, w, h, 1));
+    for (const [sx, sz, sry] of [[-9.0, -ZL + 0.03, 0], [-4.4, -ZL + 0.03, 0], [5.6, -ZL + 0.03, 0], [9.6, -ZL + 0.03, 0],
+                                  [-8.4, ZL - 0.03, Math.PI], [-2.2, ZL - 0.03, Math.PI], [4.4, ZL - 0.03, Math.PI], [9.6, ZL - 0.03, Math.PI]]) {
+      const w = 1.1 + srng() * 0.9, h = 1.9 + srng() * 1.4;
+      addWallStain(sx, sz, sry, 6.95 - h / 2, w, h);
+    }
+    for (const [sx, sry] of [[-XW + 0.03, Math.PI / 2], [XW - 0.03, -Math.PI / 2]]) {
+      for (const zc of [-12, 0, 12]) {
+        const w = 1.2 + srng() * 0.8, h = 2.0 + srng() * 1.4;
+        addWallStain(sx, zc, sry, 6.95 - h / 2, w, h);
+      }
+    }
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const im = addInstanced(group, geo, makeDecalMat(tex.waterStain, { opacity: 0.62, color: 0x9fc0b4, roughness: 0.55 }), stainM, { receive: true });
+    if (im) im.renderOrder = 1;
+    poolStats.decals = stainM.length;
+  }
+
   /* ---- exit door (white, glowing) at north wall ---- */
   const doorGroup = makeExitDoor(tex, { w: 1.2, h: 2.55, frameColor: 0xb9c2bc, emissive: 0x7fbfb4, emissiveIntensity: 0.30 });
   doorGroup.position.set(0, 0.02, -ZL + 0.08);
@@ -1542,11 +2173,11 @@ function buildPool(tex, opts = {}) {
     for (const m of mists) {
       m.sp.position.x = m.bx + Math.sin(t * 0.07 + m.ph) * 0.9;
       m.sp.position.z = m.bz + Math.cos(t * 0.05 + m.ph) * 0.7;
-      m.sp.material.opacity = 0.016 + 0.010 * (0.5 + 0.5 * Math.sin(t * 0.23 + m.ph));
+      m.sp.material.opacity = 0.022 + 0.012 * (0.5 + 0.5 * Math.sin(t * 0.23 + m.ph));
     }
     doorGlow.material.opacity = 0.09 + Math.sin(t * 1.7) * 0.02;
-    for (const m of godrayMats) m.opacity = 0.048 + Math.sin(t * 0.5) * 0.008;
-    lightPatchMat.opacity = 0.055 + Math.sin(t * 0.6) * 0.010;
+    for (const m of godrayMats) m.opacity = 0.075 + Math.sin(t * 0.5) * 0.012;
+    lightPatchMat.opacity = 0.075 + Math.sin(t * 0.6) * 0.012;
   }
 
   return {
@@ -1554,14 +2185,16 @@ function buildPool(tex, opts = {}) {
     origin, group, colliders: COLL, surface: 'water', eyeY: EYE,
     spawn: { x: 0, z: 19.5, yaw: 0, pitch: 0 },
     fragments, door: { x: 0, z: -ZL + 1.25, r: 2.6, group: doorGroup, sign: doorSign },
-    observerSpots, observerY: 0.34, sun, envMap: null,
+    observerSpots, observerY: 0.34, sun, envMap: null, stats: poolStats,
     fog: { color: 0x6f8786, density: 0.014, viewDist: 62 },
     bg: 0x6f8786, exposure: 1.05, reflection,
     grade: {
       contrast: 1.17, sat: 0.70, gain: [1.01, 1.0, 1.0], lift: [0.030, 0.032, 0.034],
       shadowTint: [0.0, 0.003, 0.004], highTint: [0.010, 0.008, 0.004],
-      barrel: 0.020, ca: 0.18, grain: 0.028, vignette: 0.18, scan: 0.005,
-      bloom: 0.17, threshold: 1.30, knee: 0.25,
+      /* v7 split toning — deep teal shadows × warm skylight amber */
+      split: 0.54, splitS: [0.72, 0.99, 1.10], splitH: [1.10, 1.01, 0.84],
+      barrel: 0.020, ca: 0.18, grain: 0.032, vignette: 0.18, scan: 0.005,
+      bloom: 0.19, threshold: 1.30, knee: 0.25,
       halation: 0.05, breath: 0.28, sCurve: 0.14,
       toe: 0.0, hiDesat: 0.18, soft: 0.035, roll: 0.86,
     },
@@ -1763,6 +2396,7 @@ function buildField(tex, opts = {}) {
   const full = !opts.soft;
   const origin = new THREE.Vector3(440, 0, 0);
   const group = new THREE.Group(); group.name = 'zone2'; group.position.copy(origin);
+  const fieldStats = { decals: 0, mist: 0 };
   const sstepJS = (a, b, x) => { let t = (x - a) / (b - a); t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
   const terrainH = (x, z) =>
     1.25 * Math.sin(x * 0.036 + 0.4) * Math.cos(z * 0.032 + 0.2)
@@ -1985,6 +2619,7 @@ function buildField(tex, opts = {}) {
     });
     const trimGeo = new THREE.TorusGeometry(1.61, 0.080, 8, 30, Math.PI);
     const dPl1 = [], dPl2 = [], dImp = [], dKey = [], dTrim = [];
+    const archCrackM = [], archPeelM = [];
     for (const sp of specs) {
       const m = new THREE.Mesh(gateGeo, archMat);
       const yl = terrainH(-2.5 * sp.s, sp.z), yr = terrainH(2.5 * sp.s, sp.z);
@@ -2001,6 +2636,12 @@ function buildField(tex, opts = {}) {
           new THREE.Quaternion().setFromEuler(new THREE.Euler(0, sp.rotY, sp.tiltZ || 0)),
           new THREE.Vector3(sp.s, sp.s, sp.s));
         const put = (arr, lx, ly, lz, sx, sy, sz) => arr.push(baseM.clone().multiply(composeM(lx, ly, lz, 0, 0, 0, sx, sy, sz)));
+        /* v7 decals — weathered plaster cracks & flaking patches on the avenue arches facing the player */
+        if (Math.abs(sp.rotY) < 0.01 && !sp.tiltZ) {
+          archCrackM.push(baseM.clone().multiply(composeM(2.02, 1.55, 0.372, 0, 0, 0, 0.78, 1.05, 1)));
+          archPeelM.push(baseM.clone().multiply(composeM(-2.02, 2.02, 0.372, 0, 0, 0, 0.70, 0.72, 1)));
+          archCrackM.push(baseM.clone().multiply(composeM(-2.02, 1.05, 0.372, 0, 0, 0, 0.60, 0.80, 1)));
+        }
         for (const sd of [-1, 1]) {
           put(dPl1, sd * 2.025, 0.03, 0, 1.18, 0.26, 0.98);
           put(dPl2, sd * 2.025, 0.31, 0, 1.08, 0.30, 0.88);
@@ -2023,6 +2664,13 @@ function buildField(tex, opts = {}) {
     }
     addInstanced(group, UNIT_BEVEL, marbleTrimMat, [...dPl1, ...dPl2, ...dImp, ...dKey], { cast: true, receive: true });
     addInstanced(group, trimGeo, marbleTrimMat, dTrim, { cast: true, receive: true });
+    if (archCrackM.length) {
+      const dgeo = new THREE.PlaneGeometry(1, 1);
+      const im1 = addInstanced(group, dgeo, makeDecalMat(tex.crack, { opacity: 0.86, color: new THREE.Color().setRGB(1.10, 1.06, 0.96) }), archCrackM, { receive: true });
+      const im2 = addInstanced(group, dgeo, makeDecalMat(tex.peel, { opacity: 0.58, color: new THREE.Color().setRGB(1.20, 1.12, 0.98) }), archPeelM, { receive: true });
+      if (im1) im1.renderOrder = 1; if (im2) im2.renderOrder = 1;
+      fieldStats.decals += archCrackM.length + archPeelM.length;
+    }
   }
 
   /* ---- lone window walls: white plaster structures with glowing sky panes ---- */
@@ -2195,6 +2843,10 @@ function buildField(tex, opts = {}) {
         diffuseColor.rgb *= 0.96 + 0.12 * em;
         float moss = smoothstep(0.52, 0.82, mwFbm(mp.xz * 1.7 + vec2(19.0, 3.0)));
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.78, 0.88, 0.64), moss * 0.32);
+        /* v7 wetness — rain-damp films on the flagstones: darker and glossier where water pools */
+        float wet = smoothstep(0.50, 0.72, mwFbm(mp.xz * 1.3 + vec2(33.0, 8.0)));
+        diffuseColor.rgb *= mix(1.0, 0.80, wet);
+        roughnessFactor = mix(roughnessFactor, 0.30, wet * 0.75);
       `,
     });
     const frng = mulberry32(9090);
@@ -2276,6 +2928,36 @@ function buildField(tex, opts = {}) {
     pts.frustumCulled = false; pts.renderOrder = 6; pts.visible = full; group.add(pts);
   }
 
+  /* ---- v7 ground decals (damp earth patches along the path) + low drifting meadow mist ---- */
+  const fieldMist = [];
+  {
+    const grng = mulberry32(4747);
+    const dustM = [];
+    const spots = [
+      [1.9, 12.0, 3.4], [-2.2, 6.5, 3.8], [2.6, 0.5, 3.6], [-1.8, -5.0, 4.2], [2.2, -11.5, 3.8],
+      [-2.4, -17.0, 4.4], [0.8, -23.0, 3.6], [-1.5, -28.5, 3.2], [11.5, 4.5, 5.0], [-12.5, -8.0, 4.6], [6.8, -16.5, 4.0], [-7.4, 6.0, 4.2],
+    ];
+    for (const [gx, gz, gs] of spots) {
+      const y = terrainMeshH(gx, gz) + 0.022;
+      dustM.push(floorDecalM(gx, y, gz, grng() * TAU, gs, gs * (0.75 + grng() * 0.4)));
+    }
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const im = addInstanced(group, geo, makeDecalMat(tex.dust, { opacity: 0.72, color: 0x7a6a4e, roughness: 1.0 }), dustM, { receive: true });
+    if (im) im.renderOrder = 1;
+    fieldStats.decals += dustM.length;
+    const mrng = mulberry32(5858);
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * TAU + 0.4;
+      const r = 12 + mrng() * 24;
+      const mx = Math.cos(a) * r, mz = -8 + Math.sin(a) * r;
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex.mist, color: hdr(0.80, 0.84, 0.90), transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false }));
+      sp.scale.set(20 + mrng() * 12, 4.4 + mrng() * 2.2, 1);
+      sp.position.set(mx, terrainH(mx, mz) + 1.0, mz); sp.renderOrder = 3; group.add(sp);
+      fieldMist.push({ sp, bx: mx, bz: mz, ph: mrng() * 6.28, base: 0.045 + mrng() * 0.035 });
+    }
+    fieldStats.mist = fieldMist.length;
+  }
+
   /* ---- final white door on the hill (cinematic glow, v6: matte weathered paint + surface breakup so it belongs to the dusk light) ---- */
   const DOOR_Z = -36;
   const doorY = terrainH(0, DOOR_Z);
@@ -2331,12 +3013,12 @@ function buildField(tex, opts = {}) {
     { x: 0, z: -56 }, { x: -20, z: 30 }, { x: 25, z: 34 }, { x: -40, z: -18 }, { x: 40, z: -32 },
   ];
 
-  /* ---- lights (v6: clear pastel dusk — low warm sun, cool grey-blue sky fill, brighter & airier than v5) ---- */
-  const hemi = new THREE.HemisphereLight(0xb6c0d0, 0x63684f, 0.68); group.add(hemi);
-  const amb = new THREE.AmbientLight(0x6a6258, 0.05); group.add(amb);
-  const sun = new THREE.DirectionalLight(0xfff2e6, 2.30);
-  sun.position.set(-70, 74, 46); group.add(sun);
-  const sunT = new THREE.Object3D(); sunT.position.set(0, 0, -12); group.add(sunT); sun.target = sunT;
+  /* ---- lights (v7: low golden-hour backlight from the dusk sun in the north-west + cool grey-blue sky fill) ---- */
+  const hemi = new THREE.HemisphereLight(0xa9b8d0, 0x5e624c, 0.60); group.add(hemi);
+  const amb = new THREE.AmbientLight(0x625a52, 0.045); group.add(amb);
+  const sun = new THREE.DirectionalLight(0xffe2c2, 2.44);
+  sun.position.set(-82, 40, -84); group.add(sun);
+  const sunT = new THREE.Object3D(); sunT.position.set(0, 0, -8); group.add(sunT); sun.target = sunT;
   /* PCFSoft shadow-mapped dusk sun: arches & lone window walls throw long soft shadows across the grass */
   sun.castShadow = full;
   sun.shadow.mapSize.set(1024, 1024);
@@ -2383,6 +3065,12 @@ function buildField(tex, opts = {}) {
     const g = doorGroup.userData.glow;
     g.material.opacity = 0.55 + Math.sin(t * 1.4) * 0.08;
     doorGroup.userData.halo.rotation.z = t * 0.15;
+    /* low meadow mist drifts and breathes */
+    for (const m of fieldMist) {
+      m.sp.position.x = m.bx + Math.sin(t * 0.05 + m.ph) * 1.8;
+      m.sp.position.z = m.bz + Math.cos(t * 0.04 + m.ph) * 1.2;
+      m.sp.material.opacity = m.base * (0.75 + 0.25 * Math.sin(t * 0.18 + m.ph));
+    }
     ctx = ctx;
   }
 
@@ -2393,14 +3081,16 @@ function buildField(tex, opts = {}) {
     fragments, door: { x: 0, z: DOOR_Z + 1.6, r: 2.9, group: doorGroup, sign: null },
     observerSpots, observerY: null, // computed per-position from terrain
     boundary: { cx: 0, cz: -6, r: 64 },
-    groundY, observerGround: terrainH, sun, envMap: null,
+    groundY, observerGround: terrainH, sun, envMap: null, stats: fieldStats,
     fog: { color: 0xa89c90, density: 0.0100, viewDist: 70 },
-    bg: 0xa89c90, exposure: 0.80,
+    bg: 0xa89c90, exposure: 0.85,
     grade: {
-      contrast: 1.12, sat: 0.82, gain: [1.01, 0.995, 0.985], lift: [0.028, 0.028, 0.030],
+      contrast: 1.10, sat: 0.82, gain: [1.01, 0.995, 0.985], lift: [0.050, 0.050, 0.054],
       shadowTint: [0.000, 0.004, 0.012], highTint: [0.012, 0.008, 0.004],
-      barrel: 0.018, ca: 0.16, grain: 0.028, vignette: 0.16, scan: 0.005,
-      bloom: 0.13, threshold: 1.40, knee: 0.25,
+      /* v7 split toning — cool lavender shadows × soft peach dusk highlights (gentler than the interiors) */
+      split: 0.34, splitS: [0.90, 0.95, 1.10], splitH: [1.08, 0.99, 0.90],
+      barrel: 0.018, ca: 0.16, grain: 0.030, vignette: 0.16, scan: 0.005,
+      bloom: 0.14, threshold: 1.40, knee: 0.25,
       halation: 0.04, breath: 0.22, sCurve: 0.14,
       toe: 0.0, hiDesat: 0.22, soft: 0.035, roll: 0.86,
     },
@@ -2450,6 +3140,19 @@ export function buildAllZones(renderer, opts = {}) {
     grate: createGrateTexture(),
     roundVent: createRoundVentTexture(),
     lensDiffuser: createLensDiffuserTexture(),
+    /* v7 — reel 10-tech decal / trigger / fog textures */
+    crack: createCrackDecalTexture(),
+    peel: createPeelPaintDecalTexture(),
+    waterStain: createWaterStainDecalTexture(),
+    paperDebris: createPaperDebrisTexture(),
+    tileShard: createTileShardTexture(),
+    dust: createDustDecalTexture(),
+    doorwayGlow: createDoorwayGlowTexture(),
+    roomPlate: {
+      '3-1': createRoomPlateTexture('3-1'), '3-2': createRoomPlateTexture('3-2'),
+      '3-3': createRoomPlateTexture('3-3'), '3-4': createRoomPlateTexture('3-4'),
+    },
+    mist: createMistTexture(),
   };
   tex.silhouette = createSilhouetteTexture();
   tex.sunPatch = createSunPatchTexture();

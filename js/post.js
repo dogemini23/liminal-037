@@ -86,6 +86,9 @@ uniform vec3 uLift;
 uniform vec3 uGain;
 uniform vec3 uShadowTint;
 uniform vec3 uHighTint;
+uniform float uSplit;
+uniform vec3 uSplitS;
+uniform vec3 uSplitH;
 uniform float uAA;
 uniform float uToe;
 uniform float uHiDesat;
@@ -213,6 +216,19 @@ void main() {
   float hi = smoothstep(0.55, 1.0, luma);
   srgb += uShadowTint * lo + uHighTint * hi;
 
+  /* ---- v7 split toning ("그늘은 청록, 불빛은 노랗게"): film-style teal shadows × amber highlights.
+   * Multiplicative hue shift weighted by luminance, with ~72% luminance preservation so the toning
+   * shifts color temperature without crushing shadows or blowing highlights. ---- */
+  if (uSplit > 0.001) {
+    float lS = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+    float sw = 1.0 - smoothstep(0.015, 0.44, lS);
+    float hw = smoothstep(0.42, 0.94, lS);
+    vec3 toned = srgb * mix(vec3(1.0), uSplitS, sw) * mix(vec3(1.0), uSplitH, hw);
+    float lT = max(dot(toned, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+    toned *= mix(1.0, lS / lT, 0.72);
+    srgb = mix(srgb, toned, uSplit);
+  }
+
   /* ---- vignette ---- */
   float vig = smoothstep(0.30, 1.12, r2n);
   srgb *= 1.0 - uVignette * vig;
@@ -228,17 +244,27 @@ void main() {
   float bandN = hash12(vec2(floor(uv.y * uRes.y * 0.5), floor(uTime * 30.0))) - 0.5;
   srgb += bandN * band * (0.03 + 0.22 * gl + 0.10 * uTension);
 
-  /* ---- 35mm film / tape grain: luminance-weighted — present in shadows, fine in highlights, slight chroma breakup ---- */
-  float g1 = hash12(uv * uRes + fract(uTime * 7.31) * vec2(113.7, 57.3));
-  float g2 = hash12(uv * uRes + fract(uTime * 5.13) * vec2(41.3, 77.1) + 17.0);
-  float g3 = hash12(uv * uRes * 0.7 + fract(uTime * 4.37) * vec2(67.1, 129.3) + 5.0);
-  float grainAmt = uGrain * (1.0 + uTension * 1.5 + gl * 2.0);
-  float grainW = mix(1.10, 0.30, smoothstep(0.05, 0.85, luma));
-  srgb += (g1 * 0.55 + g2 * 0.30 + g3 * 0.15 - 0.5) * grainAmt * grainW;
-  srgb += (vec3(g2, g3, g1) - 0.5) * grainAmt * grainW * 0.22;
+  /* ---- v7 35mm film grain ("진짜 찍은 영상"): organic, luminance-weighted, 24 fps film cadence.
+   * Three decorrelated octaves (1px core + 2px clump + faint large mottle) summed into a soft
+   * near-gaussian signal, so shadows get gentle tooth and highlights stay clean — no harsh digital fizz.
+   * Energy peaks in low-mid tones, falls off toward deep black and bright areas. ---- */
+  float gt = floor(uTime * 24.0);
+  float cf = fract(gt * 0.6180339);
+  float cf2 = fract(gt * 0.3819660);
+  float cf3 = fract(gt * 0.2360680);
+  float g1 = hash12(uv * uRes + cf * vec2(113.7, 57.3));
+  float g2 = hash12(floor(uv * uRes * 0.5) + cf2 * vec2(41.3, 77.1) + 17.0);
+  float g3 = hash12(floor(uv * uRes * 0.25) + cf3 * vec2(67.1, 129.3) + 5.0);
+  float grain = (g1 * 0.58 + g2 * 0.27 + g3 * 0.15) - 0.5;
+  float grainAmt = uGrain * (1.0 + uTension * 1.25 + gl * 1.7);
+  float midW = smoothstep(0.015, 0.14, luma) * (1.0 - smoothstep(0.55, 0.96, luma) * 0.72);
+  float grainW = mix(1.12, 0.34, smoothstep(0.08, 0.88, luma)) * mix(0.45, 1.0, midW);
+  srgb += grain * grainAmt * grainW * 1.45;
+  /* subtle chroma breakup (kept low so it reads as dye clouds, not color noise) */
+  srgb += (vec3(g2, g3, g1) - 0.5) * grainAmt * grainW * 0.18;
 
   /* ---- subtle chroma noise in deep shadows ---- */
-  srgb += (hash12(uv * uRes * 1.3 + fract(uTime * 3.1) * 91.7) - 0.5) * 0.008 * (1.0 - luma);
+  srgb += (hash12(uv * uRes * 1.3 + fract(gt * 0.51) * 91.7) - 0.5) * 0.006 * (1.0 - luma);
 
   gl_FragColor = vec4(clamp(srgb, 0.0, 1.0), 1.0);
 }
@@ -253,6 +279,7 @@ export const DEFAULT_GRADE = {
   halation: 0.35, breath: 1.0, sCurve: 0.16,
   toe: 0.0, hiDesat: 0.0,
   soft: 0.035, roll: 0.86,
+  split: 0.0, splitS: [1, 1, 1], splitH: [1, 1, 1],
 };
 
 export class PostFX {
@@ -314,6 +341,7 @@ export class PostFX {
         uHalation: { value: 0.35 }, uBreath: { value: 1.0 }, uSCurve: { value: 0.16 },
         uLift: { value: new THREE.Vector3(0, 0, 0) }, uGain: { value: new THREE.Vector3(1, 1, 1) },
         uShadowTint: { value: new THREE.Vector3(0, 0, 0) }, uHighTint: { value: new THREE.Vector3(0, 0, 0) },
+        uSplit: { value: 0.0 }, uSplitS: { value: new THREE.Vector3(1, 1, 1) }, uSplitH: { value: new THREE.Vector3(1, 1, 1) },
         uAA: { value: msaa > 0 ? 0 : 1 },
         uToe: { value: 0.0 }, uHiDesat: { value: 0.0 },
         uSoft: { value: 0.035 }, uRoll: { value: 0.86 },
@@ -402,6 +430,10 @@ export class PostFX {
     u.uLift.value.set(l[0], l[1], l[2]);
     u.uShadowTint.value.set(st[0], st[1], st[2]);
     u.uHighTint.value.set(ht[0], ht[1], ht[2]);
+    const ss = grade.splitS || [1, 1, 1], sh = grade.splitH || [1, 1, 1];
+    u.uSplit.value = grade.split ?? 0.0;
+    u.uSplitS.value.set(ss[0], ss[1], ss[2]);
+    u.uSplitH.value.set(sh[0], sh[1], sh[2]);
     u.uToe.value = grade.toe ?? 0.0;
     u.uHiDesat.value = grade.hiDesat ?? 0.0;
     u.uSoft.value = grade.soft ?? 0.035;

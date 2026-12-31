@@ -1493,3 +1493,272 @@ export function createLensDiffuserTexture() {
   g.fillStyle = gr; g.fillRect(0, 0, S, S);
   return toTex(c, { repeat: false, aniso: 4 });
 }
+
+/* ============================================================ v7 — REEL 10-TECH DECAL / FX TEXTURES */
+/* Wall crack decal (RGBA, transparent feathered border) — branching plaster fissures + chipped lips */
+export function createCrackDecalTexture() {
+  const S = 256, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(3131);
+  g.clearRect(0, 0, S, S);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  const branch = (x, y, ang, len, w, depth) => {
+    let px = x, py = y;
+    const steps = Math.max(3, Math.floor(len / 9));
+    for (let i = 0; i < steps; i++) {
+      const a = ang + (rng() - 0.5) * 0.85;
+      const d = len / steps * (0.7 + rng() * 0.7);
+      const nx = px + Math.cos(a) * d, ny = py + Math.sin(a) * d;
+      /* soft pale chipped lip beside the fissure */
+      g.strokeStyle = `rgba(226,214,180,${0.10 + rng() * 0.10})`;
+      g.lineWidth = w * 2.6 + 1.5;
+      g.beginPath(); g.moveTo(px + 1.4, py + 1.4); g.lineTo(nx + 1.4, ny + 1.4); g.stroke();
+      /* dark fissure core */
+      g.strokeStyle = `rgba(24,20,12,${0.52 + rng() * 0.34})`;
+      g.lineWidth = Math.max(0.7, w * (1 - i / steps * 0.55));
+      g.beginPath(); g.moveTo(px, py); g.lineTo(nx, ny); g.stroke();
+      if (depth < 2 && rng() < 0.24) branch(nx, ny, a + (rng() > 0.5 ? 1 : -1) * (0.5 + rng() * 0.6), len * (0.35 + rng() * 0.3), w * 0.72, depth + 1);
+      px = nx; py = ny;
+    }
+  };
+  for (let k = 0; k < 4; k++) branch(24 + rng() * 40, 24 + rng() * (S * 0.55), 0.35 + rng() * 0.9, 150 + rng() * 70, 2.6 + rng() * 1.6, 0);
+  for (let k = 0; k < 3; k++) branch(S - 20 - rng() * 50, 40 + rng() * (S * 0.5), Math.PI - 0.35 - rng() * 0.9, 110 + rng() * 70, 2.0 + rng() * 1.4, 1);
+  /* chipped flakes along the cracks */
+  for (let i = 0; i < 26; i++) {
+    g.fillStyle = `rgba(238,228,198,${0.16 + rng() * 0.22})`;
+    g.beginPath(); g.ellipse(rng() * S, rng() * S, 1 + rng() * 3.2, 0.8 + rng() * 2.0, rng() * 3, 0, TAU); g.fill();
+  }
+  /* feathered border so the decal never shows a square edge */
+  const edge = g.createRadialGradient(S / 2, S / 2, S * 0.18, S / 2, S / 2, S * 0.52);
+  edge.addColorStop(0, 'rgba(0,0,0,0)'); edge.addColorStop(0.72, 'rgba(0,0,0,0)'); edge.addColorStop(1, 'rgba(0,0,0,1)');
+  g.globalCompositeOperation = 'destination-out'; g.fillStyle = edge; g.fillRect(0, 0, S, S);
+  g.globalCompositeOperation = 'source-over';
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Peeled / flaking paint patch decal — ragged plaster patch exposed under lifted wallpaper paint */
+export function createPeelPaintDecalTexture() {
+  const S = 256, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(5151);
+  g.clearRect(0, 0, S, S);
+  const cx = S / 2, cy = S / 2;
+  /* irregular blob outline from summed harmonics */
+  const blob = (k = 1, seedA = 0) => {
+    const pts = [];
+    const n = 54;
+    for (let i = 0; i < n; i++) {
+      const a = i / n * TAU;
+      const r = S * 0.275 * k * (1 + 0.13 * Math.sin(a * 3 + seedA) + 0.10 * Math.sin(a * 5 + seedA * 2.1) + 0.085 * Math.sin(a * 9 + seedA * 0.7) + 0.06 * Math.sin(a * 15 + seedA * 1.3) + (rng() - 0.5) * 0.05);
+      pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+    }
+    return pts;
+  };
+  const trace = (pts) => { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); g.closePath(); };
+  /* lifted paint edge: pale outline slightly larger */
+  trace(blob(1.09, 1.7)); g.fillStyle = 'rgba(250,244,222,0.30)'; g.fill();
+  trace(blob(1.05, 1.4)); g.fillStyle = 'rgba(64,54,36,0.14)'; g.fill();
+  /* exposed plaster / backing paper core — pale, just a shade duller than the wallpaper paint */
+  trace(blob(1.0, 1.1)); g.fillStyle = 'rgba(218,208,180,0.80)'; g.fill();
+  /* plaster speckle + hairline cracks inside the patch */
+  g.save(); trace(blob(0.98, 1.1)); g.clip();
+  for (let i = 0; i < 420; i++) {
+    const v = rng();
+    g.fillStyle = v < 0.45 ? 'rgba(150,140,112,0.30)' : v < 0.8 ? 'rgba(236,226,198,0.34)' : 'rgba(102,92,70,0.32)';
+    g.fillRect(cx + (rng() - 0.5) * S * 0.72, cy + (rng() - 0.5) * S * 0.72, 1 + rng() * 5, 1 + rng() * 4);
+  }
+  g.strokeStyle = 'rgba(70,60,40,0.42)'; g.lineWidth = 1.1;
+  for (let k = 0; k < 5; k++) {
+    let px = cx + (rng() - 0.5) * 80, py = cy + (rng() - 0.5) * 80, ang = rng() * TAU;
+    g.beginPath(); g.moveTo(px, py);
+    for (let s = 0; s < 7; s++) { ang += (rng() - 0.5) * 1.1; px += Math.cos(ang) * 12; py += Math.sin(ang) * 12; g.lineTo(px, py); }
+    g.stroke();
+  }
+  g.restore();
+  /* ragged rim shadow just inside the peeled edge */
+  trace(blob(0.88, 0.4)); g.strokeStyle = 'rgba(50,42,26,0.10)'; g.lineWidth = 4; g.stroke();
+  /* feather outer border */
+  const edge = g.createRadialGradient(cx, cy, S * 0.30, cx, cy, S * 0.50);
+  edge.addColorStop(0, 'rgba(0,0,0,0)'); edge.addColorStop(0.8, 'rgba(0,0,0,0)'); edge.addColorStop(1, 'rgba(0,0,0,1)');
+  g.globalCompositeOperation = 'destination-out'; g.fillStyle = edge; g.fillRect(0, 0, S, S);
+  g.globalCompositeOperation = 'source-over';
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Water / damp stain decal — tide-ring blotch with dark drips running downward */
+export function createWaterStainDecalTexture() {
+  const W = 192, H = 256, c = canvas(W, H), g = c.getContext('2d');
+  const rng = mulberry32(6262);
+  g.clearRect(0, 0, W, H);
+  /* main damp blotch near the top (source) */
+  const gx = W * 0.5, gy = H * 0.24;
+  const gr = g.createRadialGradient(gx, gy, 4, gx, gy, W * 0.44);
+  gr.addColorStop(0, 'rgba(46,40,22,0.74)'); gr.addColorStop(0.55, 'rgba(52,46,28,0.40)'); gr.addColorStop(1, 'rgba(52,46,28,0)');
+  g.fillStyle = gr; g.beginPath(); g.ellipse(gx, gy, W * 0.42, H * 0.22, 0, 0, TAU); g.fill();
+  /* mineral tide ring */
+  g.strokeStyle = 'rgba(28,24,12,0.42)'; g.lineWidth = 2.4;
+  g.beginPath(); g.ellipse(gx, gy, W * 0.34, H * 0.16, 0.08, 0.2, TAU - 0.4); g.stroke();
+  g.strokeStyle = 'rgba(210,196,150,0.16)'; g.lineWidth = 1.6;
+  g.beginPath(); g.ellipse(gx + 2, gy + 1, W * 0.31, H * 0.145, 0.05, 0.4, TAU - 0.2); g.stroke();
+  /* drips running down the wall */
+  for (let i = 0; i < 16; i++) {
+    const x = W * (0.24 + rng() * 0.52), y0 = H * (0.30 + rng() * 0.14), len = H * (0.28 + rng() * 0.5), w = 2 + rng() * 7;
+    const dg = g.createLinearGradient(0, y0, 0, y0 + len);
+    const a = 0.14 + rng() * 0.30;
+    dg.addColorStop(0, `rgba(40,34,18,${a})`); dg.addColorStop(0.7, `rgba(44,38,22,${a * 0.55})`); dg.addColorStop(1, 'rgba(44,38,22,0)');
+    g.fillStyle = dg; g.fillRect(x, y0, w, len);
+    /* droplet bead at the end of some drips */
+    if (rng() < 0.4) { g.fillStyle = `rgba(40,34,18,${a * 0.9})`; g.beginPath(); g.ellipse(x + w / 2, y0 + len * 0.94, w * 0.7, w * 0.9, 0, 0, TAU); g.fill(); }
+  }
+  /* feathered edges */
+  const fx = g.createLinearGradient(0, 0, W, 0);
+  fx.addColorStop(0, 'rgba(0,0,0,1)'); fx.addColorStop(0.16, 'rgba(0,0,0,0)'); fx.addColorStop(0.84, 'rgba(0,0,0,0)'); fx.addColorStop(1, 'rgba(0,0,0,1)');
+  const fy = g.createLinearGradient(0, 0, 0, H);
+  fy.addColorStop(0, 'rgba(0,0,0,0)'); fy.addColorStop(1, 'rgba(0,0,0,1)');
+  g.globalCompositeOperation = 'destination-out';
+  g.fillStyle = fx; g.fillRect(0, 0, W, H);
+  g.fillStyle = fy; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = 'source-over';
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Floor paper debris — an old crumpled sheet with creases, faint print lines and torn corners (RGBA) */
+export function createPaperDebrisTexture() {
+  const S = 128, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(7171);
+  g.clearRect(0, 0, S, S);
+  /* torn quadrilateral sheet */
+  g.save(); g.translate(S / 2, S / 2); g.rotate(-0.08);
+  g.beginPath();
+  g.moveTo(-46, -54); g.lineTo(40, -58); g.lineTo(52, 16); g.lineTo(34, 56); g.lineTo(-18, 52); g.lineTo(-52, 30); g.lineTo(-40, -6); g.closePath();
+  const pg = g.createLinearGradient(-50, -50, 50, 50);
+  pg.addColorStop(0, '#e7e0c9'); pg.addColorStop(0.55, '#d4cdb4'); pg.addColorStop(1, '#b9b298');
+  g.fillStyle = pg; g.fill();
+  g.save(); g.clip();
+  /* faint printed text lines */
+  g.fillStyle = 'rgba(74,68,54,0.30)';
+  for (let i = 0; i < 11; i++) g.fillRect(-34 + rng() * 6, -44 + i * 8.4, 44 + rng() * 26, 1.5);
+  /* crease shading */
+  for (let i = 0; i < 5; i++) {
+    const a = rng() * TAU;
+    g.strokeStyle = i % 2 ? 'rgba(255,255,255,0.28)' : 'rgba(60,54,40,0.24)'; g.lineWidth = 1.2 + rng() * 2;
+    g.beginPath(); g.moveTo(-52 + rng() * 30, -52 + rng() * 104); g.lineTo(52 - rng() * 26, -52 + rng() * 104); g.stroke();
+  }
+  /* dirty grime smudges */
+  for (let i = 0; i < 6; i++) {
+    const x = -40 + rng() * 80, y = -44 + rng() * 88, r = 8 + rng() * 16;
+    const gg = g.createRadialGradient(x, y, 0, x, y, r);
+    gg.addColorStop(0, 'rgba(78,66,44,0.26)'); gg.addColorStop(1, 'rgba(78,66,44,0)');
+    g.fillStyle = gg; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  g.restore();
+  g.restore();
+  /* heavier sheet edge shadow bottom-right */
+  g.strokeStyle = 'rgba(30,24,14,0.35)'; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(S / 2 - 46, S / 2 - 8); g.lineTo(S / 2 - 40, S / 2 + 28); g.lineTo(S / 2 - 16, S / 2 + 52); g.stroke();
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Fallen acoustic ceiling tile shard — broken pale tile fragment with pinholes and dark fractured edge */
+export function createTileShardTexture() {
+  const S = 128, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(8181);
+  g.clearRect(0, 0, S, S);
+  g.save(); g.translate(S / 2, S / 2);
+  g.beginPath(); g.moveTo(-48, -30); g.lineTo(-10, -46); g.lineTo(38, -38); g.lineTo(52, -2); g.lineTo(30, 30); g.lineTo(4, 44); g.lineTo(-34, 36); g.lineTo(-52, 8); g.closePath();
+  g.fillStyle = '#cfc9b4'; g.fill();
+  g.save(); g.clip();
+  for (let i = 0; i < 420; i++) { g.fillStyle = rng() < 0.5 ? 'rgba(96,90,70,0.35)' : 'rgba(240,234,214,0.30)'; g.fillRect(-52 + rng() * 104, -48 + rng() * 96, 1.6, 1.6); }
+  /* damp stain corner */
+  const dg = g.createRadialGradient(-30, 24, 2, -30, 24, 44);
+  dg.addColorStop(0, 'rgba(88,78,46,0.55)'); dg.addColorStop(1, 'rgba(88,78,46,0)');
+  g.fillStyle = dg; g.fillRect(-60, -50, 120, 110);
+  /* fracture lines */
+  g.strokeStyle = 'rgba(40,34,22,0.55)'; g.lineWidth = 1.4;
+  g.beginPath(); g.moveTo(-20, -46); g.lineTo(-6, -8); g.lineTo(18, 6); g.lineTo(52, -2); g.stroke();
+  g.beginPath(); g.moveTo(-6, -8); g.lineTo(-14, 36); g.stroke();
+  g.restore();
+  /* rough broken edge highlight + dark bevel */
+  g.lineWidth = 3.2; g.strokeStyle = 'rgba(60,54,38,0.65)'; g.stroke();
+  g.restore();
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Soft dust / dirt accumulation patch for floors (dark feathered blotch) */
+export function createDustDecalTexture() {
+  const S = 192, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(9292);
+  g.clearRect(0, 0, S, S);
+  for (let i = 0; i < 26; i++) {
+    const a = rng() * TAU, r = Math.sqrt(rng()) * S * 0.34;
+    const x = S / 2 + Math.cos(a) * r, y = S / 2 + Math.sin(a) * r, rr = 14 + rng() * 34;
+    const gr = g.createRadialGradient(x, y, 0, x, y, rr);
+    gr.addColorStop(0, `rgba(40,34,22,${0.07 + rng() * 0.09})`); gr.addColorStop(1, 'rgba(40,34,22,0)');
+    g.fillStyle = gr; g.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+  }
+  const edge = g.createRadialGradient(S / 2, S / 2, S * 0.22, S / 2, S / 2, S * 0.5);
+  edge.addColorStop(0, 'rgba(0,0,0,0)'); edge.addColorStop(1, 'rgba(0,0,0,1)');
+  g.globalCompositeOperation = 'destination-out'; g.fillStyle = edge; g.fillRect(0, 0, S, S);
+  g.globalCompositeOperation = 'source-over';
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Cold light spilling out of a doorway when a side door swings open (behind the door panel) */
+export function createDoorwayGlowTexture() {
+  const W = 128, H = 192, c = canvas(W, H), g = c.getContext('2d');
+  const rng = mulberry32(2025);
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#c8edf6'); bg.addColorStop(0.35, '#9ad8ea'); bg.addColorStop(0.72, '#63b6cc'); bg.addColorStop(1, '#347f96');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  /* drifting interior haze blooms */
+  for (let i = 0; i < 22; i++) {
+    const x = rng() * W, y = rng() * H, r = 14 + rng() * 44;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(255,255,255,${0.10 + rng() * 0.16})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  /* brighter ceiling light bar inside the room */
+  const bar = g.createLinearGradient(0, 6, 0, 44);
+  bar.addColorStop(0, 'rgba(235,252,255,0.85)'); bar.addColorStop(1, 'rgba(235,252,255,0)');
+  g.fillStyle = bar; g.fillRect(W * 0.24, 8, W * 0.52, 36);
+  /* darker floor line at the bottom */
+  const fl = g.createLinearGradient(0, H - 40, 0, H);
+  fl.addColorStop(0, 'rgba(20,40,46,0)'); fl.addColorStop(1, 'rgba(20,40,46,0.55)');
+  g.fillStyle = fl; g.fillRect(0, H - 40, W, 40);
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Small room-number plate above a side door ("3-2" etc. — reel homage) */
+export function createRoomPlateTexture(label = '3-2') {
+  const W = 192, H = 96, c = canvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#d8d2bd'; g.fillRect(0, 0, W, H);
+  /* brushed enamel shading + grime */
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, 'rgba(255,250,235,0.30)'); gr.addColorStop(0.5, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(60,50,30,0.35)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#3a4a6a'; g.lineWidth = 6; g.strokeRect(6, 6, W - 12, H - 12);
+  g.fillStyle = '#1c2740';
+  g.font = 'bold 58px "Liberation Sans", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(label, W / 2, H / 2 + 4);
+  /* small header tick like the school plates */
+  g.fillStyle = '#3c5a9a'; g.fillRect(16, 14, 46, 7);
+  const rng = mulberry32(label.length * 77 + label.charCodeAt(0));
+  for (let i = 0; i < 16; i++) { g.fillStyle = 'rgba(70,60,40,0.18)'; g.beginPath(); g.ellipse(rng() * W, rng() * H, 2 + rng() * 8, 1 + rng() * 4, rng(), 0, TAU); g.fill(); }
+  return toTex(c, { repeat: false, aniso: 4 });
+}
+
+/* Soft drifting mist puff (RGBA white on transparent) for low-lying ground / doorway fog layers */
+export function createMistTexture() {
+  const S = 192, c = canvas(S, S), g = c.getContext('2d');
+  const rng = mulberry32(4040);
+  g.clearRect(0, 0, S, S);
+  for (let i = 0; i < 30; i++) {
+    const x = S * (0.2 + rng() * 0.6), y = S * (0.34 + rng() * 0.34), r = 22 + rng() * 52;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(255,255,255,${0.05 + rng() * 0.07})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  const edge = g.createRadialGradient(S / 2, S / 2, S * 0.18, S / 2, S / 2, S * 0.5);
+  edge.addColorStop(0, 'rgba(0,0,0,0)'); edge.addColorStop(1, 'rgba(0,0,0,1)');
+  g.globalCompositeOperation = 'destination-out'; g.fillStyle = edge; g.fillRect(0, 0, S, S);
+  g.globalCompositeOperation = 'source-over';
+  return toTex(c, { repeat: false, aniso: 2 });
+}
